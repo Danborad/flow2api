@@ -261,6 +261,13 @@ class Config:
         return self._config["flow"]["poll_interval"]
 
     @property
+    def max_poll_attempts(self) -> int:
+        try:
+            return max(1, int(self._config.get("flow", {}).get("max_poll_attempts", 200)))
+        except Exception:
+            return 200
+
+    @property
     def server_host(self) -> str:
         return self._config["server"]["host"]
 
@@ -421,6 +428,17 @@ class Config:
         if "captcha" not in self._config:
             self._config["captcha"] = {}
         self._config["captcha"]["captcha_method"] = method
+
+    @property
+    def video_captcha_method(self) -> str:
+        """视频独立打码方式，若未单独配置则跟随全局 captcha_method"""
+        configured = (self._config.get("captcha", {}) or {}).get("video_captcha_method")
+        return configured if configured else self.captcha_method
+
+    def set_video_captcha_method(self, method: str):
+        if "captcha" not in self._config:
+            self._config["captcha"] = {}
+        self._config["captcha"]["video_captcha_method"] = method
 
     @property
     def browser_launch_background(self) -> bool:

@@ -1174,6 +1174,42 @@ class _FlowClientBase(FlowFrontendMixin):
 
         return "chrome"
 
+    async def _resolve_cookie_token_obj(
+        self,
+        token_id: Optional[int] = None,
+        project_id: Optional[str] = None,
+    ) -> Optional[Any]:
+        if not self.db:
+            return None
+        try:
+            if token_id:
+                t = await self.db.get_token(token_id)
+                if t:
+                    return t
+            if project_id:
+                all_tokens = await self.db.get_all_tokens()
+                for t in all_tokens:
+                    if t.current_project_id == project_id:
+                        return t
+                for t in all_tokens:
+                    projs = await self.db.get_projects_by_token(t.id)
+                    if any(p.project_id == project_id for p in projs):
+                        return t
+        except Exception:
+            pass
+        return None
+
+    def _extract_prompt_from_video_request(self, req0: Dict[str, Any]) -> str:
+        ti = req0.get("textInput") or {}
+        if isinstance(ti, dict):
+            if ti.get("prompt"):
+                return str(ti["prompt"])
+            sp = ti.get("structuredPrompt") or {}
+            parts = sp.get("parts") or []
+            if parts and isinstance(parts[0], dict):
+                return str(parts[0].get("text") or "")
+        return ""
+
     async def _make_video_api_request(
         self,
         url: str,
@@ -1184,7 +1220,103 @@ class _FlowClientBase(FlowFrontendMixin):
         token_id: Optional[int] = None,
         action: str = "VIDEO_GENERATION",
     ) -> Dict[str, Any]:
-        """视频 API 加硬截止，避免 curl_cffi 底层偶发卡住导致整条请求悬挂。"""
+        """视频 API 加硬截止，Cookie-first 账号自动路由至 flow.google.com 原生 batchexecute RPC。"""
+        # 1. 解析 project_id 与 token_obj
+        eff_proj = project_id
+        if not eff_proj and isinstance(json_data, dict):
+            eff_proj = (json_data.get("clientContext") or {}).get("projectId")
+            if not eff_proj and isinstance(json_data.get("media"), list) and json_data["media"]:
+                eff_proj = json_data["media"][0].get("projectId")
+
+        token_obj = await self._resolve_cookie_token_obj(token_id=token_id, project_id=eff_proj)
+        is_cookie_mode = bool(
+            (not at or at == "flow-frontend-cookie")
+            or (token_obj and (getattr(token_obj, "protocol_mode", "") == "protocol" or getattr(token_obj, "google_cookies", "")))
+        )
+
+        if is_cookie_mode and token_obj:
+            # A. 视频状态轮询: jwpduf
+            if "batchCheckAsyncVideoGenerationStatus" in url:
+                res, rotated_cookies = await self.check_video_status_rpc(
+                    token_obj=token_obj,
+                    operations=json_data.get("media") or [],
+                    project_id=eff_proj,
+                )
+                if self.db and rotated_cookies and rotated_cookies != getattr(token_obj, "google_cookies", ""):
+                    await self.db.update_token_if_cookie_matches(
+                        token_obj.id,
+                        expected_cookies=token_obj.google_cookies,
+                        google_cookies=rotated_cookies,
+                    )
+                return res
+
+            # B. 视频生成提交: YhhmEf / eb1hJf / nprQif / MZZa6b / fZytfe / p0UkFb
+            req0 = (json_data.get("requests") or [{}])[0]
+            recaptcha_token = ((json_data.get("clientContext") or {}).get("recaptchaContext") or {}).get("token", "")
+            prompt_str = self._extract_prompt_from_video_request(req0)
+            model_key = req0.get("videoModelKey") or "veo_3_1_t2v_fast"
+            aspect_ratio = req0.get("aspectRatio") or "VIDEO_ASPECT_RATIO_LANDSCAPE"
+
+            if "StartAndEndImage" in url:
+                mode = "start_end"
+            elif "StartImage" in url:
+                mode = "start"
+            elif "ReferenceImages" in url:
+                mode = "references"
+            elif "ExtendVideo" in url:
+                mode = "extend"
+            elif "UpsampleVideo" in url:
+                mode = "upsample"
+            else:
+                mode = "text"
+
+            params: Dict[str, Any] = {
+                "prompt": prompt_str,
+                "model_key": model_key,
+                "aspect_ratio": aspect_ratio,
+                "start_media_id": (req0.get("startImage") or {}).get("mediaId", ""),
+                "end_media_id": (req0.get("endImage") or {}).get("mediaId", ""),
+                "reference_media_ids": [
+                    r.get("mediaId") for r in (req0.get("referenceImages") or []) if isinstance(r, dict) and r.get("mediaId")
+                ],
+                "video_media_id": (req0.get("videoInput") or {}).get("mediaId", ""),
+                "resolution": req0.get("resolution", ""),
+            }
+
+            try:
+                ops, rotated_cookies = await self.submit_video_generation_rpc(
+                    token_obj=token_obj,
+                    project_id=eff_proj or getattr(token_obj, "current_project_id", ""),
+                    mode=mode,
+                    params=params,
+                    recaptcha_token=recaptcha_token,
+                )
+            except Exception as vid_err:
+                if "UNUSUAL_ACTIVITY" in str(vid_err) or "SNlM0e" in str(vid_err):
+                    debug_logger.log_warning(f"[VIDEO RPC] 首次提交遇到 {vid_err}，尝试重新获取验证码重试...")
+                    recaptcha_token, _ = await self._get_recaptcha_token(
+                        eff_proj or getattr(token_obj, "current_project_id", ""),
+                        action="VIDEO_GENERATION",
+                        token_id=token_obj.id,
+                    )
+                    ops, rotated_cookies = await self.submit_video_generation_rpc(
+                        token_obj=token_obj,
+                        project_id=eff_proj or getattr(token_obj, "current_project_id", ""),
+                        mode=mode,
+                        params=params,
+                        recaptcha_token=recaptcha_token,
+                    )
+                else:
+                    raise
+
+            if self.db and rotated_cookies and rotated_cookies != getattr(token_obj, "google_cookies", ""):
+                await self.db.update_token_if_cookie_matches(
+                    token_obj.id,
+                    expected_cookies=token_obj.google_cookies,
+                    google_cookies=rotated_cookies,
+                )
+            return {"operations": ops}
+
         raw_body = json.dumps(json_data, ensure_ascii=False, separators=(",", ":"))
         headers = self._build_realistic_video_submit_headers()
         headers.update(self._build_labs_request_context_headers(project_id))
@@ -1671,6 +1803,9 @@ class _FlowClientBase(FlowFrontendMixin):
         image_bytes: bytes,
         aspect_ratio: str = "IMAGE_ASPECT_RATIO_LANDSCAPE",
         project_id: Optional[str] = None,
+        token_id: Optional[int] = None,
+        google_cookies: Optional[str] = None,
+        **kwargs,
     ) -> str:
         """上传图片,返回mediaId
 
@@ -4709,6 +4844,10 @@ class _FlowClientBase(FlowFrontendMixin):
         if "model_access_denied" in error_lower:
             # 账号无对应模型权限，重试不会改变结果
             return None
+        if "public_error_user_quota_reached" in error_lower:
+            return None
+        if "public_error_unusual_activity" in error_lower:
+            return "Google 风控拒绝"
         if "403" in error_lower:
             return "403错误"
         if "429" in error_lower or "too many requests" in error_lower:
@@ -4737,6 +4876,8 @@ class _FlowClientBase(FlowFrontendMixin):
 
     def _get_retry_delay_seconds(self, error_str: str, retry_attempt: int) -> int:
         error_lower = str(error_str or "").lower()
+        if "public_error_unusual_activity" in error_lower:
+            return 3
         if "error_no_slot_available_block" in error_lower:
             return 20
         if "error_no_slot_available" in error_lower:
@@ -5200,7 +5341,30 @@ class _FlowClientBase(FlowFrontendMixin):
             - remote_browser 模式: browser_id 为远程 session_id
             - 其他模式: browser_id 为 None
         """
-        captcha_method = method_override or config.captcha_method
+        # 1. 优先尝试从本地/宿主机单个真实 Chrome CDP 极速出码 (0 秒延迟，100% 满分通过，图片/视频均支持)
+        try:
+            from .local_cdp_generator import mint_clean_recaptcha_via_local_cdp
+            cdp_bundle = await mint_clean_recaptcha_via_local_cdp(action=action)
+            if cdp_bundle and cdp_bundle.get("token"):
+                debug_logger.log_info(f"[reCAPTCHA] 成功通过宿主机 Chrome 共享实例极速取码 action={action} (token={len(cdp_bundle['token'])})")
+                cdp_ua = (cdp_bundle.get("user_agent") or "").strip()
+                if cdp_ua:
+                    self._set_request_fingerprint({
+                        "user_agent": cdp_ua,
+                        "proxy_url": None,
+                    })
+                else:
+                    self._set_request_fingerprint(None)
+                return cdp_bundle["token"], "cdp_shared"
+        except Exception as cdp_err:
+            debug_logger.log_warning(f"[reCAPTCHA] 宿主机 CDP 未就绪，按常规配置方式打码: {cdp_err}")
+
+        if method_override:
+            captcha_method = method_override
+        elif action == "VIDEO_GENERATION":
+            captcha_method = getattr(config, "video_captcha_method", None) or config.captcha_method
+        else:
+            captcha_method = config.captcha_method
         previous = self._get_captcha_request_context()
         if previous.get("method") == "browser" and previous.get("owner") is asyncio.current_task():
             await self._notify_browser_captcha_request_finished(previous.get("browser_ref"))
@@ -5221,16 +5385,47 @@ class _FlowClientBase(FlowFrontendMixin):
                 token = await service.get_token(
                     project_id, action, timeout=extension_timeout, token_id=token_id
                 )
-                self._set_request_fingerprint(None)
-                return token, None
+                if token:
+                    self._set_request_fingerprint(None)
+                    return token, None
+                debug_logger.log_warning(
+                    "[reCAPTCHA Extension] 扩展未返回 token，回退到容器内置无头浏览器 (personal) 打码..."
+                )
+                return await self._get_recaptcha_token(
+                    project_id=project_id,
+                    action=action,
+                    token_id=token_id,
+                    website_url=website_url,
+                    method_override="personal",
+                )
             except Exception as e:
                 debug_logger.log_error(f"[reCAPTCHA Extension] 错误: {str(e)}")
-                self._set_request_fingerprint(None)
-                return None, None
+                try:
+                    return await self._get_recaptcha_token(
+                        project_id=project_id,
+                        action=action,
+                        token_id=token_id,
+                        website_url=website_url,
+                        method_override="personal",
+                    )
+                except Exception:
+                    self._set_request_fingerprint(None)
+                    return None, None
 
-        # 内置浏览器打码 (nodriver)
+        # 内置浏览器打码 (nodriver / local cdp fallback)
         if captcha_method == "personal":
             debug_logger.log_info(f"[reCAPTCHA] 使用 personal 模式")
+            # 优先尝试从本地/宿主机单个真实 Chrome CDP 极速出码 (0 秒延迟，100% 满分通过)
+            try:
+                from .local_cdp_generator import mint_clean_recaptcha_via_local_cdp
+                cdp_bundle = await mint_clean_recaptcha_via_local_cdp(action=action)
+                if cdp_bundle and cdp_bundle.get("token"):
+                    debug_logger.log_info(f"[reCAPTCHA Personal] 成功通过宿主机 Chrome 共享实例极速取码 (token={len(cdp_bundle['token'])})")
+                    self._set_request_fingerprint(None)
+                    return cdp_bundle["token"], "cdp_shared"
+            except Exception as cdp_err:
+                debug_logger.log_warning(f"[reCAPTCHA Personal] 宿主机 CDP 未就绪，回退到容器内置无头浏览器: {cdp_err}")
+
             try:
                 from .browser_captcha_personal import BrowserCaptchaService
 
@@ -5487,7 +5682,20 @@ class _FlowClientBase(FlowFrontendMixin):
                 token_id=token_id,
             )
             if api_result is None:
-                return None, None
+                debug_logger.log_warning(
+                    f"[reCAPTCHA {captcha_method}] 获取 token 失败 (上游服务可能异常或502)，自动回退到容器内置无头浏览器 (personal) 打码..."
+                )
+                try:
+                    return await self._get_recaptcha_token(
+                        project_id=project_id,
+                        action=action,
+                        token_id=token_id,
+                        website_url=website_url,
+                        method_override="personal",
+                    )
+                except Exception as fallback_err:
+                    debug_logger.log_error(f"[reCAPTCHA personal fallback] 失败: {fallback_err}")
+                    return None, None
             token, captcha_user_agent = api_result
             # 把打码服务返回的 userAgent 合并到 fingerprint, 让 Flow API 提交请求沿用同一 UA。
             # 否则 Google reCAPTCHA V3 评估会因 UA 不一致判定 UNUSUAL_ACTIVITY 并返回

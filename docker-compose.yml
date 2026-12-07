@@ -2,14 +2,26 @@ version: '3.8'
 
 services:
   flow2api:
-    image: ghcr.io/thesmallhancat/flow2api:latest
-    container_name: flow2api
+    build:
+      context: .
+      dockerfile: Dockerfile.headed
+    image: flow2api:v2-headed
+    container_name: flow2api-v2
     ports:
-      - "38000:8000"
+      - "8001:8000"
     volumes:
       - ./data:/app/data
       - ./tmp:/app/tmp
       - ./config/setting.toml:/app/config/setting.toml
+      - ./static:/app/static
+      - ./extension:/app/extension
+      - ./src:/app/src
+      - /etc/localtime:/etc/localtime:ro
+      - /etc/timezone:/etc/timezone:ro
     environment:
+      - TZ=Asia/Shanghai
       - PYTHONUNBUFFERED=1
+      - ALLOW_DOCKER_HEADED_CAPTCHA=true
+      - PERSONAL_BROWSER_HEADLESS=1
+      - BROWSER_EXECUTABLE_PATH=/usr/local/lib/python3.11/site-packages/playwright/driver/package/.local-browsers/chromium-1248/chrome-linux64/chrome
     restart: unless-stopped

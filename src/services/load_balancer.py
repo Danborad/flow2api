@@ -1,12 +1,13 @@
 """Load balancing module for Flow2API"""
-
 import asyncio
 import random
+import time
 from typing import Optional, Dict
 from ..core.models import Token
 from ..core.config import config
 from ..core.account_tiers import (
     get_paygate_tier_label,
+    get_paygate_tier_rank,
     get_required_paygate_tier_for_model,
     normalize_user_paygate_tier,
     supports_model_for_tier,
@@ -14,28 +15,84 @@ from ..core.account_tiers import (
 from .concurrency_manager import ConcurrencyManager
 from ..core.logger import debug_logger
 
+QUOTA_COOLDOWN_SECONDS = 6 * 3600
+RISK_COOLDOWN_SECONDS = 300
+RISK_COOLDOWN_MAX_SECONDS = 3600
+
 
 class LoadBalancer:
     """Token load balancer with load-aware selection"""
 
-    def __init__(
-        self, token_manager, concurrency_manager: Optional[ConcurrencyManager] = None
-    ):
+    def __init__(self, token_manager, concurrency_manager: Optional[ConcurrencyManager] = None):
         self.token_manager = token_manager
         self.concurrency_manager = concurrency_manager
         self._image_pending: Dict[int, int] = {}
         self._video_pending: Dict[int, int] = {}
         self._pending_lock = asyncio.Lock()
-        self._round_robin_state: Dict[str, Optional[int]] = {
-            "image": None,
-            "video": None,
-            "default": None,
-        }
+        self._round_robin_state: Dict[str, Optional[int]] = {"image": None, "video": None, "default": None}
         self._rr_lock = asyncio.Lock()
+        self._quota_cooldown: Dict[tuple[int, str], float] = {}
+        self._quota_credits: Dict[tuple[int, str], int] = {}
+        self._risk_streak: Dict[tuple[int, str], int] = {}
 
-    async def _get_pending_count(
-        self, token_id: int, for_image_generation: bool, for_video_generation: bool
-    ) -> int:
+    @staticmethod
+    def _scope(for_image_generation: bool, for_video_generation: bool) -> Optional[str]:
+        if for_image_generation:
+            return "image"
+        if for_video_generation:
+            return "video"
+        return None
+
+    def mark_quota_cooldown(
+        self, token_id: int, scope: str, seconds: float = QUOTA_COOLDOWN_SECONDS,
+        credits: Optional[int] = None,
+    ):
+        key = (token_id, scope)
+        self._quota_cooldown[key] = max(
+            self._quota_cooldown.get(key, 0), time.monotonic() + seconds,
+        )
+        if credits is not None:
+            self._quota_credits[key] = credits
+        debug_logger.log_warning(
+            f"[LOAD_BALANCER] Token {token_id} {scope} 配额耗尽，冷却 {int(seconds)}s，优先其他账号"
+        )
+
+    def mark_risk_cooldown(self, token_id: int, scope: str) -> float:
+        key = (token_id, scope)
+        streak = self._risk_streak.get(key, 0) + 1
+        self._risk_streak[key] = streak
+        seconds = min(RISK_COOLDOWN_MAX_SECONDS, RISK_COOLDOWN_SECONDS * 3 ** min(streak - 1, 3))
+        self._quota_cooldown[key] = max(
+            self._quota_cooldown.get(key, 0), time.monotonic() + seconds,
+        )
+        debug_logger.log_warning(
+            f"[LOAD_BALANCER] Token {token_id} {scope} 连续第 {streak} 次风控，冷却 {int(seconds)}s，优先其他账号"
+        )
+        return seconds
+
+    def clear_quota_cooldown(self, token_id: int, scope: Optional[str] = None):
+        for state in (self._quota_cooldown, self._quota_credits, self._risk_streak):
+            for key in list(state):
+                if key[0] == token_id and (scope is None or key[1] == scope):
+                    state.pop(key, None)
+
+    def _in_quota_cooldown(
+        self, token_id: int, scope: Optional[str], credits: Optional[int] = None,
+    ) -> bool:
+        key = (token_id, scope)
+        expires = self._quota_cooldown.get(key)
+        if expires is None:
+            return False
+        exhausted_credits = self._quota_credits.get(key)
+        if time.monotonic() >= expires or (
+            exhausted_credits is not None and credits is not None and credits > exhausted_credits
+        ):
+            self._quota_cooldown.pop(key, None)
+            self._quota_credits.pop(key, None)
+            return False
+        return True
+
+    async def _get_pending_count(self, token_id: int, for_image_generation: bool, for_video_generation: bool) -> int:
         async with self._pending_lock:
             if for_image_generation:
                 return max(0, int(self._image_pending.get(token_id, 0)))
@@ -43,25 +100,14 @@ class LoadBalancer:
                 return max(0, int(self._video_pending.get(token_id, 0)))
             return 0
 
-    async def _add_pending(
-        self, token_id: int, for_image_generation: bool, for_video_generation: bool
-    ):
+    async def _add_pending(self, token_id: int, for_image_generation: bool, for_video_generation: bool):
         async with self._pending_lock:
             if for_image_generation:
-                self._image_pending[token_id] = (
-                    max(0, int(self._image_pending.get(token_id, 0))) + 1
-                )
+                self._image_pending[token_id] = max(0, int(self._image_pending.get(token_id, 0))) + 1
             elif for_video_generation:
-                self._video_pending[token_id] = (
-                    max(0, int(self._video_pending.get(token_id, 0))) + 1
-                )
+                self._video_pending[token_id] = max(0, int(self._video_pending.get(token_id, 0))) + 1
 
-    async def release_pending(
-        self,
-        token_id: int,
-        for_image_generation: bool = False,
-        for_video_generation: bool = False,
-    ):
+    async def release_pending(self, token_id: int, for_image_generation: bool = False, for_video_generation: bool = False):
         async with self._pending_lock:
             if for_image_generation:
                 current = max(0, int(self._image_pending.get(token_id, 0)))
@@ -76,9 +122,7 @@ class LoadBalancer:
                 else:
                     self._video_pending[token_id] = current - 1
 
-    async def _get_token_load(
-        self, token_id: int, for_image_generation: bool, for_video_generation: bool
-    ) -> tuple[int, Optional[int]]:
+    async def _get_token_load(self, token_id: int, for_image_generation: bool, for_video_generation: bool) -> tuple[int, Optional[int]]:
         """获取 token 当前负载。
 
         Returns:
@@ -86,7 +130,7 @@ class LoadBalancer:
             remaining 为 None 表示无限制
         """
         if not self.concurrency_manager:
-            return 0, None
+            return await self._get_pending_count(token_id, for_image_generation, for_video_generation), None
 
         if for_image_generation:
             inflight = await self.concurrency_manager.get_image_inflight(token_id)
@@ -108,9 +152,7 @@ class LoadBalancer:
 
         return 0, None
 
-    async def _reserve_slot(
-        self, token_id: int, for_image_generation: bool, for_video_generation: bool
-    ) -> bool:
+    async def _reserve_slot(self, token_id: int, for_image_generation: bool, for_video_generation: bool) -> bool:
         """尝试为当前 token 预占一个生成槽位。"""
         if not self.concurrency_manager:
             return True
@@ -123,9 +165,7 @@ class LoadBalancer:
 
         return True
 
-    async def _select_round_robin(
-        self, tokens: list[dict], scenario: str
-    ) -> Optional[dict]:
+    async def _select_round_robin(self, tokens: list[dict], scenario: str) -> Optional[dict]:
         """Select candidate in round-robin order for the given scenario."""
         if not tokens:
             return None
@@ -151,9 +191,7 @@ class LoadBalancer:
         try:
             from .browser_captcha_extension import ExtensionCaptchaService
 
-            service = await ExtensionCaptchaService.get_instance(
-                getattr(self.token_manager, "db", None)
-            )
+            service = await ExtensionCaptchaService.get_instance(getattr(self.token_manager, "db", None))
             has_connection, route_key = await service.has_connection_for_token(token.id)
             if has_connection:
                 return True, ""
@@ -173,6 +211,7 @@ class LoadBalancer:
         reserve: bool = False,
         enforce_concurrency_filter: bool = True,
         track_pending: bool = False,
+        exclude_token_ids: Optional[set[int]] = None,
     ) -> Optional[Token]:
         """
         Select a token using load-aware balancing
@@ -199,9 +238,10 @@ class LoadBalancer:
         )
 
         active_tokens = await self.token_manager.get_active_tokens()
-        debug_logger.log_info(
-            f"[LOAD_BALANCER] 获取到 {len(active_tokens)} 个活跃Token"
-        )
+        excluded = exclude_token_ids or set()
+        if excluded:
+            active_tokens = [token for token in active_tokens if token.id not in excluded]
+        debug_logger.log_info(f"[LOAD_BALANCER] 获取到 {len(active_tokens)} 个活跃Token")
 
         if not active_tokens:
             debug_logger.log_info(f"[LOAD_BALANCER] ❌ 没有活跃的Token")
@@ -210,13 +250,35 @@ class LoadBalancer:
         available_tokens = []
         filtered_reasons = {}
         required_tier = get_required_paygate_tier_for_model(model)
+        scope = self._scope(for_image_generation, for_video_generation)
+
+        auto_upscale = True
+        if for_image_generation and self.token_manager and hasattr(self.token_manager, "db"):
+            try:
+                gen_cfg = await self.token_manager.db.get_generation_config()
+                if gen_cfg:
+                    auto_upscale = getattr(gen_cfg, "auto_upscale_enabled", True)
+            except Exception:
+                auto_upscale = True
 
         for token in active_tokens:
+            # 严格过滤：在 Cookie-first 时代，只有具备完整有效 Flow Cookie (包含 OSID) 的账号才允许被负载均衡调度
+            is_cookie_valid = bool(token.google_cookies and ("OSID" in token.google_cookies or "__Secure-OSID" in token.google_cookies))
+            if not is_cookie_valid:
+                filtered_reasons[token.id] = "账号缺少 Flow 会话凭据 OSID (需同步)"
+                continue
+
+            last_res = str(getattr(token, "last_st_refresh_result", "") or "").lower()
+            if "fail" in last_res or "失败" in last_res:
+                if "cannot access local variable 're'" in last_res:
+                    pass
+                else:
+                    filtered_reasons[token.id] = "账号凭据最近验证失败 (需重新同步)"
+                    continue
+
             normalized_tier = normalize_user_paygate_tier(token.user_paygate_tier)
-            if model and not supports_model_for_tier(model, normalized_tier):
-                filtered_reasons[token.id] = (
-                    "账号等级不足，需要 " + get_paygate_tier_label(required_tier)
-                )
+            if model and not (for_image_generation and auto_upscale) and not supports_model_for_tier(model, normalized_tier):
+                filtered_reasons[token.id] = '账号等级不足，需要 ' + get_paygate_tier_label(required_tier)
                 continue
             if for_image_generation:
                 if not token.image_enabled:
@@ -257,17 +319,16 @@ class LoadBalancer:
             inflight, remaining = await self._get_token_load(
                 token.id,
                 for_image_generation=for_image_generation,
-                for_video_generation=for_video_generation,
+                for_video_generation=for_video_generation
             )
-            available_tokens.append(
-                {
+            available_tokens.append({
                 "token": token,
                 "inflight": inflight,
                 "remaining": remaining,
                 "needs_refresh": self.token_manager.needs_at_refresh(token),
-                    "random": random.random(),
-                }
-            )
+                "quota_cooldown": self._in_quota_cooldown(token.id, scope, token.credits),
+                "random": random.random()
+            })
 
         if filtered_reasons:
             debug_logger.log_info(f"[LOAD_BALANCER] 已过滤Token:")
@@ -275,12 +336,13 @@ class LoadBalancer:
                 debug_logger.log_info(f"[LOAD_BALANCER]   - Token {token_id}: {reason}")
 
         if not available_tokens:
-            debug_logger.log_info(
-                f"[LOAD_BALANCER] ❌ 没有可用的Token (图片生成={for_image_generation}, 视频生成={for_video_generation})"
-            )
+            debug_logger.log_info(f"[LOAD_BALANCER] ❌ 没有可用的Token (图片生成={for_image_generation}, 视频生成={for_video_generation})")
             return None
 
         # 最低 in-flight 优先；有并发上限时，剩余槽位更多的 token 优先；最后随机打散
+        # 若为 2K/4K 高清出图，优先选用账号等级更高（Ultra > Pro > Free）的 Token 以发挥最大原生能力
+        is_high_res_image = bool(for_image_generation and model and (model.endswith("-4k") or model.endswith("-2k")))
+
         call_mode = config.call_logic_mode
         if call_mode == "polling":
             scenario = "default"
@@ -290,14 +352,12 @@ class LoadBalancer:
                 scenario = "video"
 
             ordered_candidates = []
-            first_candidate = await self._select_round_robin(available_tokens, scenario)
+            warm_candidates = [item for item in available_tokens if not item["quota_cooldown"]]
+            first_candidate = await self._select_round_robin(warm_candidates or available_tokens, scenario)
             if first_candidate is not None:
                 ordered_candidates.append(first_candidate)
                 ordered_candidates.extend(
-                    item
-                    for item in sorted(
-                        available_tokens, key=lambda item: item["token"].id or 0
-                    )
+                    item for item in sorted(available_tokens, key=lambda item: item["token"].id or 0)
                     if item["token"].id != first_candidate["token"].id
                 )
             available_tokens = ordered_candidates
@@ -305,21 +365,21 @@ class LoadBalancer:
             available_tokens.sort(
                 key=lambda item: (
                     1 if item["needs_refresh"] else 0,
+                    -get_paygate_tier_rank(item["token"].user_paygate_tier) if is_high_res_image else 0,
                     item["inflight"],
                     0 if item["remaining"] is None else 1,
                     -(item["remaining"] or 0),
-                    item["random"],
+                    item["random"]
                 )
             )
 
-        ready_candidates = [
-            item for item in available_tokens if not item["needs_refresh"]
-        ]
-        refresh_candidates = [
-            item for item in available_tokens if item["needs_refresh"]
-        ]
+        ready_candidates = [item for item in available_tokens if not item["needs_refresh"]]
+        refresh_candidates = [item for item in available_tokens if item["needs_refresh"]]
         if ready_candidates and refresh_candidates:
             available_tokens = ready_candidates + refresh_candidates
+
+        # 冷却仅降优先级，全部账号冷却时仍保留可用候选；本次失败账号由 exclude_token_ids 排除。
+        available_tokens.sort(key=lambda item: item["quota_cooldown"])
 
         debug_logger.log_info("[LOAD_BALANCER] 候选Token负载:")
         for item in available_tokens:
@@ -328,7 +388,7 @@ class LoadBalancer:
             debug_logger.log_info(
                 f"[LOAD_BALANCER]   - Token {token.id} ({token.email}) "
                 f"inflight={item['inflight']}, remaining={remaining}, "
-                f"needs_refresh={item['needs_refresh']}, credits={token.credits}"
+                f"needs_refresh={item['needs_refresh']}, cooldown={item['quota_cooldown']}, credits={token.credits}"
             )
 
         # 只为候选列表中真正尝试到的 token 做 AT 校验，避免每次请求把所有 token 全扫一遍
@@ -338,23 +398,15 @@ class LoadBalancer:
 
             token = await self.token_manager.ensure_valid_token(token)
             if not token:
-                debug_logger.log_info(
-                    f"[LOAD_BALANCER] 跳过 Token {token_id}: AT无效或已过期"
-                )
+                debug_logger.log_info(f"[LOAD_BALANCER] 跳过 Token {token_id}: AT无效或已过期")
                 continue
 
-            if reserve and not await self._reserve_slot(
-                token.id, for_image_generation, for_video_generation
-            ):
-                debug_logger.log_info(
-                    f"[LOAD_BALANCER] 跳过 Token {token.id}: 预占槽位失败"
-                )
+            if reserve and not await self._reserve_slot(token.id, for_image_generation, for_video_generation):
+                debug_logger.log_info(f"[LOAD_BALANCER] 跳过 Token {token.id}: 预占槽位失败")
                 continue
 
             if track_pending:
-                await self._add_pending(
-                    token.id, for_image_generation, for_video_generation
-                )
+                await self._add_pending(token.id, for_image_generation, for_video_generation)
 
             debug_logger.log_info(
                 f"[LOAD_BALANCER] ✅ 已选择Token {token.id} ({token.email}) - "
@@ -362,9 +414,7 @@ class LoadBalancer:
             )
             return token
 
-        debug_logger.log_info(
-            f"[LOAD_BALANCER] ❌ 候选Token均不可用 (图片生成={for_image_generation}, 视频生成={for_video_generation})"
-        )
+        debug_logger.log_info(f"[LOAD_BALANCER] ❌ 候选Token均不可用 (图片生成={for_image_generation}, 视频生成={for_video_generation})")
         return None
 
     async def get_unavailable_reason(
@@ -379,11 +429,20 @@ class LoadBalancer:
         if not active_tokens:
             return None
 
+        auto_upscale = True
+        if for_image_generation and self.token_manager and hasattr(self.token_manager, "db"):
+            try:
+                gen_cfg = await self.token_manager.db.get_generation_config()
+                if gen_cfg:
+                    auto_upscale = getattr(gen_cfg, "auto_upscale_enabled", True)
+            except Exception:
+                auto_upscale = True
+
         required_tier = get_required_paygate_tier_for_model(model)
         supported_tokens = []
         for token in active_tokens:
             normalized_tier = normalize_user_paygate_tier(token.user_paygate_tier)
-            if model and not supports_model_for_tier(model, normalized_tier):
+            if model and not (for_image_generation and auto_upscale) and not supports_model_for_tier(model, normalized_tier):
                 continue
             supported_tokens.append(token)
 

@@ -5,12 +5,17 @@ batchexecute.  This mixin overrides every runtime path that previously called
 the retired Labs tRPC and AI Sandbox REST endpoints.
 """
 
+import asyncio
 import base64
+import hashlib
+import io
+import json
+import random
 import re
 import time
 import uuid
 from datetime import datetime, timedelta, timezone
-from typing import Any, Awaitable, Callable, Dict, List, Optional
+from typing import Any, Awaitable, Callable, Dict, List, Optional, Tuple, Union
 
 from ..core.logger import debug_logger
 from .browser_cookie_utils import validate_flow_cookie_storage
@@ -33,7 +38,16 @@ def _safe_updated_flow_cookies(owner, original) -> str:
 
 class CurrentFlowClientMixin:
     FRONTEND_ACCESS_TOKEN = "flow-frontend-cookie"
-    CURRENT_IMAGE_MODELS = frozenset({"BELUGA", "HARBOR_SEAL", "GEM_PIX_2"})
+    CURRENT_IMAGE_MODELS = frozenset(
+        {
+            "BELUGA",
+            "BELUGA_THINKING_LOW",
+            "BELUGA_THINKING_MED",
+            "BELUGA_THINKING_HIGH",
+            "HARBOR_SEAL",
+            "GEM_PIX_2",
+        }
+    )
 
     def _get_runtime_config(self):
         raise NotImplementedError
@@ -213,11 +227,19 @@ class CurrentFlowClientMixin:
             ),
             0,
         )
+        tier_code = values[1] if len(values) > 1 and isinstance(values[1], int) else None
+        service_tier = values[3] if len(values) > 3 and isinstance(values[3], int) else None
+
+        if tier_code == 1 or service_tier == 2:
+            resolved_tier = "PAYGATE_TIER_ONE"
+        elif tier_code == 2 or service_tier == 3:
+            resolved_tier = "PAYGATE_TIER_TWO"
+        else:
+            resolved_tier = "PAYGATE_TIER_NOT_PAID"
+
         return {
             "credits": credits,
-            "userPaygateTier": (
-                "PAYGATE_TIER_ONE" if credits > 0 else "PAYGATE_TIER_NOT_PAID"
-            ),
+            "userPaygateTier": resolved_tier,
             "frontendRpc": "nzlxg",
         }
 
@@ -296,6 +318,85 @@ class CurrentFlowClientMixin:
             project_id=project_id,
         )
 
+    @staticmethod
+    def _prepare_image_for_upload_sync(
+        image_bytes: bytes,
+        default_mime_type: str,
+        *,
+        max_dimension: int = 4096,
+        max_bytes: int = 6 * 1024 * 1024,
+    ) -> Tuple[bytes, str]:
+        """当参考图超过 4K 分辨率或超过 6MB 时，自动等比缩放并温和压缩，避免大图上传超时。"""
+        if not image_bytes:
+            return image_bytes, default_mime_type
+        try:
+            from PIL import Image, ImageOps
+        except ImportError:
+            return image_bytes, default_mime_type
+
+        try:
+            with Image.open(io.BytesIO(image_bytes)) as raw_img:
+                orig_w, orig_h = raw_img.size
+                orig_len = len(image_bytes)
+                needs_resize = max(orig_w, orig_h) > max_dimension
+                needs_compress = orig_len > max_bytes
+
+                # 未超过 4K 且未超过 6MB 时直接上传原图，保留原始画质
+                if not needs_resize and not needs_compress:
+                    return image_bytes, default_mime_type
+
+                img = ImageOps.exif_transpose(raw_img)
+                w, h = img.size
+                if max(w, h) > max_dimension:
+                    scale = max_dimension / float(max(w, h))
+                    new_w = max(1, int(round(w * scale)))
+                    new_h = max(1, int(round(h * scale)))
+                    img = img.resize((new_w, new_h), Image.Resampling.LANCZOS)
+
+                has_alpha = img.mode in ("RGBA", "LA") or (
+                    img.mode == "P" and "transparency" in img.info
+                )
+                if has_alpha and default_mime_type == "image/png":
+                    png_buf = io.BytesIO()
+                    img.save(png_buf, format="PNG", optimize=True)
+                    png_data = png_buf.getvalue()
+                    if len(png_data) <= max_bytes:
+                        debug_logger.log_info(
+                            f"[UPLOAD_IMAGE] 参考图已等比优化(PNG): {orig_w}x{orig_h} ({orig_len / 1024 / 1024:.2f}MB) -> "
+                            f"{img.size[0]}x{img.size[1]} ({len(png_data) / 1024 / 1024:.2f}MB)"
+                        )
+                        return png_data, "image/png"
+
+                # 转 RGB 后以高画质 JPEG 保存
+                if img.mode in ("RGBA", "LA", "P"):
+                    bg = Image.new("RGB", img.size, (255, 255, 255))
+                    rgba = img.convert("RGBA")
+                    bg.paste(rgba, mask=rgba.split()[3])
+                    rgb_img = bg
+                elif img.mode != "RGB":
+                    rgb_img = img.convert("RGB")
+                else:
+                    rgb_img = img
+
+                best_data = None
+                for q in (92, 86, 80):
+                    buf = io.BytesIO()
+                    rgb_img.save(buf, format="JPEG", quality=q, optimize=True)
+                    best_data = buf.getvalue()
+                    if len(best_data) <= max_bytes:
+                        break
+
+                if best_data:
+                    debug_logger.log_info(
+                        f"[UPLOAD_IMAGE] 参考图已自动等比优化: {orig_w}x{orig_h} ({orig_len / 1024 / 1024:.2f}MB) -> "
+                        f"{rgb_img.size[0]}x{rgb_img.size[1]} ({len(best_data) / 1024 / 1024:.2f}MB)"
+                    )
+                    return best_data, "image/jpeg"
+        except Exception as exc:
+            debug_logger.log_warning(f"[UPLOAD_IMAGE] 参考图预处理跳过，使用原图上传: {exc}")
+
+        return image_bytes, default_mime_type
+
     async def upload_image(
         self,
         at: str,
@@ -308,59 +409,100 @@ class CurrentFlowClientMixin:
         normalized_project_id = str(project_id or "").strip()
         if not normalized_project_id:
             raise ValueError("Flow frontend image upload requires project_id")
-        mime_type = self._detect_image_mime_type(image_bytes)
+
+        if (not google_cookies or token_id is None) and hasattr(self, "_resolve_cookie_token_obj"):
+            try:
+                token_obj = await self._resolve_cookie_token_obj(token_id=token_id, project_id=normalized_project_id)
+                if token_obj:
+                    if not google_cookies:
+                        google_cookies = getattr(token_obj, "google_cookies", None)
+                    if token_id is None:
+                        token_id = token_obj.id
+            except Exception:
+                pass
+
+        raw_mime = self._detect_image_mime_type(image_bytes)
+        prepared_bytes, mime_type = await asyncio.to_thread(
+            self._prepare_image_for_upload_sync,
+            image_bytes,
+            raw_mime,
+        )
         extension = "png" if "png" in mime_type else "jpg"
         filename = f"flow2api_{uuid.uuid4().hex[:12]}.{extension}"
-        recaptcha_token, browser_id = await self._get_recaptcha_token(
-            normalized_project_id,
-            action="UPLOAD_IMAGE",
-            token_id=token_id,
-            website_url=self._build_flow_frontend_project_page_url(
-                normalized_project_id
-            ),
-        )
-        if not recaptcha_token:
-            raise RuntimeError("Failed to obtain reCAPTCHA token for image upload")
-        try:
-            context = self._frontend_project_context(
+        encoded_image = base64.b64encode(prepared_bytes).decode("ascii")
+        upload_timeout = max(self._get_control_plane_timeout(), 45)
+        max_upload_attempts = 2
+        last_error: Optional[Exception] = None
+
+        for attempt in range(max_upload_attempts):
+            recaptcha_token, browser_id = await self._get_recaptcha_token(
                 normalized_project_id,
-                recaptcha_token,
-            )
-            payload = await self._current_rpc(
-                rpc_id="maseQ",
-                argument=[
-                    context,
-                    base64.b64encode(image_bytes).decode("ascii"),
-                    mime_type,
-                    1,
-                    None,
-                    None,
-                    None,
-                    None,
-                    filename,
-                    None,
-                    str(uuid.uuid4()).upper(),
-                    str(uuid.uuid4()).upper(),
-                ],
-                google_cookies=google_cookies,
+                action="UPLOAD_IMAGE",
                 token_id=token_id,
-                project_id=normalized_project_id,
-                timeout=max(self._get_control_plane_timeout(), 90),
+                website_url=self._build_flow_frontend_project_page_url(
+                    normalized_project_id
+                ),
             )
-            media_url = self._find_flow_content_url(payload, "image")
-            media_id = ""
-            if media_url:
-                match = re.search(r"/image/([0-9a-f-]{36})", media_url, re.I)
-                media_id = match.group(1) if match else ""
-            media_id = media_id or self._find_uuid_value(
-                payload,
-                excluded={normalized_project_id},
-            )
-            if not media_id:
-                raise RuntimeError("Flow frontend upload response missing mediaId")
-            return media_id
-        finally:
-            await self._notify_browser_captcha_request_finished(browser_id)
+            if not recaptcha_token:
+                raise RuntimeError("Failed to obtain reCAPTCHA token for image upload")
+            try:
+                context = self._frontend_project_context(
+                    normalized_project_id,
+                    recaptcha_token,
+                )
+                payload = await self._current_rpc(
+                    rpc_id="maseQ",
+                    argument=[
+                        context,
+                        encoded_image,
+                        mime_type,
+                        1,
+                        None,
+                        None,
+                        None,
+                        None,
+                        filename,
+                        None,
+                        str(uuid.uuid4()).upper(),
+                        str(uuid.uuid4()).upper(),
+                    ],
+                    google_cookies=google_cookies,
+                    token_id=token_id,
+                    project_id=normalized_project_id,
+                    timeout=upload_timeout,
+                )
+                media_url = self._find_flow_content_url(payload, "image")
+                media_id = ""
+                if media_url:
+                    match = re.search(r"/image/([0-9a-f-]{36})", media_url, re.I)
+                    media_id = match.group(1) if match else ""
+                media_id = media_id or self._find_uuid_value(
+                    payload,
+                    excluded={normalized_project_id},
+                )
+                if not media_id:
+                    raise RuntimeError("Flow frontend upload response missing mediaId")
+                return media_id
+            except Exception as exc:
+                last_error = exc
+                err_lower = str(exc).lower()
+                is_transient = any(
+                    marker in err_lower
+                    for marker in ("timed out", "timeout", "curl: (28)", "connection", "reset by peer", "ssl")
+                )
+                if is_transient and attempt + 1 < max_upload_attempts:
+                    debug_logger.log_warning(
+                        f"[UPLOAD_IMAGE] 参考图上传超时或网络异常，准备第 {attempt + 2} 次重试: {exc}"
+                    )
+                    await asyncio.sleep(1.0)
+                    continue
+                raise
+            finally:
+                await self._notify_browser_captcha_request_finished(browser_id)
+
+        if last_error:
+            raise last_error
+        raise RuntimeError("Flow frontend image upload failed")
 
     async def generate_image(
         self,
@@ -374,12 +516,23 @@ class CurrentFlowClientMixin:
         token_image_concurrency: Optional[int] = None,
         progress_callback: Optional[Callable[[str, int], Awaitable[None]]] = None,
         google_cookies: Optional[str] = None,
+        thinking_level: Optional[Union[str, int]] = None,
     ) -> tuple[dict, str, Dict[str, Any]]:
         # Older internal callers may still use the retired Nano Banana 2 key.
         # Update it before submission; never retry an unavailable current model
         # with a retired upstream field.
         if model_name == "NARWHAL":
             model_name = "BELUGA"
+        if "THINKING_LOW" in model_name:
+            thinking_level = thinking_level or 2
+            model_name = "BELUGA"
+        elif "THINKING_MED" in model_name:
+            thinking_level = thinking_level or 3
+            model_name = "BELUGA"
+        elif "THINKING_HIGH" in model_name:
+            thinking_level = thinking_level or 4
+            model_name = "BELUGA"
+
         if model_name not in self.CURRENT_IMAGE_MODELS:
             raise ValueError(f"Unsupported Flow image model: {model_name}")
         await self._frontend_cookie(google_cookies, token_id)
@@ -392,6 +545,7 @@ class CurrentFlowClientMixin:
         )
         if not str(cookie_storage or "").strip():
             raise RuntimeError("Flow frontend generation requires Google session cookies")
+        unusual_activity_hits = 0
         for retry_attempt in range(max_retries):
             started_at = time.time()
             browser_id = None
@@ -427,6 +581,7 @@ class CurrentFlowClientMixin:
                         recaptcha_token=token,
                         session_id=session_id,
                         image_inputs=image_inputs,
+                        thinking_level=thinking_level,
                     ),
                     google_cookies=google_cookies,
                     token_id=token_id,
@@ -453,10 +608,20 @@ class CurrentFlowClientMixin:
                     or bool(getattr(error, "outcome_unknown", False))
                     or bool(getattr(error, "submission_uncertain", False))
                 ):
+                    error.submission_uncertain = True
                     raise
                 retry_handler = getattr(
                     self, "_handle_retryable_generation_error", None
                 )
+                if "public_error_unusual_activity" in str(error).lower():
+                    unusual_activity_hits += 1
+                # 同号最多补一次风控重试，之后交给上层换号，避免连续打码放大风控。
+                if unusual_activity_hits > 1:
+                    await self._notify_browser_captcha_error(
+                        browser_id=browser_id, project_id=project_id,
+                        error_reason="Google 风控拒绝", error_message=str(error),
+                    )
+                    raise
                 if retry_handler is not None:
                     should_retry = await retry_handler(
                         error,
@@ -548,10 +713,12 @@ class CurrentFlowClientMixin:
             model_keys.append(model_keys[0].replace("_relaxed", ""))
         attempt_budget = max(max_retries, len(model_keys))
         fallback_model_key: Optional[str] = None
+        unusual_activity_hits = 0
         last_error: Optional[Exception] = None
         for retry_attempt in range(attempt_budget):
             browser_id = None
             request_model_key = fallback_model_key or model_keys[0]
+            submission_accepted = False
             try:
                 token, browser_id = await self._get_recaptcha_token(
                     project_id,
@@ -585,6 +752,7 @@ class CurrentFlowClientMixin:
                     project_id=project_id,
                     timeout=max(self._get_video_submit_timeout(), 90),
                 )
+                submission_accepted = True
                 return self._normalize_frontend_video_submission(
                     payload,
                     project_id=project_id,
@@ -594,6 +762,12 @@ class CurrentFlowClientMixin:
                 )
             except Exception as error:
                 last_error = error
+                if submission_accepted:
+                    error.submission_uncertain = True
+                if any(getattr(error, flag, False) for flag in (
+                    "submission_uncertain", "submission_unknown", "outcome_unknown",
+                )):
+                    raise
                 # MODEL_ACCESS_DENIED 为账号权限拒绝，重试不会改变结果
                 if "MODEL_ACCESS_DENIED" in str(error):
                     raise
@@ -610,7 +784,18 @@ class CurrentFlowClientMixin:
                         f"{request_model_key} -> {model_keys[-1]}"
                     )
                     continue
-                if retry_attempt >= max_retries - 1:
+                if "public_error_unusual_activity" in error_text:
+                    unusual_activity_hits += 1
+                if retry_attempt >= max_retries - 1 or unusual_activity_hits > 1:
+                    await self._notify_browser_captcha_error(
+                        browser_id=browser_id, project_id=project_id,
+                        error_reason=self._get_retry_reason(str(error)) or str(error)[:120],
+                        error_message=str(error),
+                    )
+                    raise
+                if not await self._handle_retryable_generation_error(
+                    error, retry_attempt, max_retries, browser_id, project_id, "[VIDEO] ",
+                ):
                     raise
             finally:
                 await self._notify_browser_captcha_request_finished(browser_id)
@@ -980,3 +1165,244 @@ class CurrentFlowClientMixin:
 
     async def _aisandbox_request(self, *args: Any, **kwargs: Any) -> Dict[str, Any]:
         raise RuntimeError("The retired AI Sandbox REST transport is disabled")
+
+    # ==================== 视频生成与状态轮询 RPC ====================
+
+    def _derive_media_id_from_seed(self, seed_str: str) -> str:
+        """根据前端 _.QWa 算法由大写 UUID seed 确定性派生小写 UUID v4 media_id。"""
+        h = hashlib.sha256(seed_str[:64].encode("utf-8")).hexdigest()[:32]
+        chars = list(h)
+        chars[12] = "4"
+        chars[16] = format((int(chars[16], 16) & 3) | 8, "x")
+        s = "".join(chars)
+        return f"{s[:8]}-{s[8:12]}-{s[12:16]}-{s[16:20]}-{s[20:32]}"
+
+    def _map_video_aspect_ratio_enum(self, aspect_ratio: str) -> int:
+        ar = (aspect_ratio or "").upper()
+        if "SQUARE" in ar or ar == "1:1":
+            return 0
+        if "PORTRAIT" in ar or "9:16" in ar or "9_16" in ar or "3:4" in ar or "3_4" in ar:
+            return 1
+        return 2
+
+    async def get_media_rpc(
+        self,
+        token_obj: Any,
+        media_name: str,
+        project_id: Optional[str] = None,
+        proxy: Optional[str] = None,
+    ) -> Tuple[Dict[str, Any], str]:
+        """通过 as29s 获取媒体详细信息 (图片 / 视频 URL)。"""
+        proj = project_id or getattr(token_obj, "current_project_id", None)
+        argument = [media_name, [None, None, None, None, None, proj]] if proj else [media_name]
+        payload = await self._current_rpc(
+            rpc_id="as29s",
+            argument=argument,
+            google_cookies=token_obj.google_cookies,
+            token_id=token_obj.id,
+            project_id=proj,
+        )
+        payload_str = json.dumps(payload)
+        m_vid = re.search(r'https://flow-content\.google/video/[^\s"\'\\]+', payload_str)
+        m_any = re.search(r'https://flow-content\.google/[^\s"\'\\]+', payload_str)
+        raw_url = (m_vid.group(0) if m_vid else (m_any.group(0) if m_any else "")).replace("\\u0026", "&").replace("\\", "")
+        return {
+            "name": media_name,
+            "url": raw_url,
+            "raw": payload,
+        }, _safe_updated_flow_cookies(self, token_obj.google_cookies)
+
+    async def submit_video_generation_rpc(
+        self,
+        token_obj: Any,
+        project_id: str,
+        mode: str,
+        params: Dict[str, Any],
+        recaptcha_token: str,
+        proxy: Optional[str] = None,
+    ) -> Tuple[List[Dict[str, Any]], str]:
+        """提交视频生成并返回规范化的 operations 列表。"""
+        rpc_map = {
+            "text": "YhhmEf",
+            "references": "MZZa6b",
+            "start_end": "nprQif",
+            "start": "eb1hJf",
+            "extend": "fZytfe",
+            "upsample": "p0UkFb",
+        }
+        rpc_id = rpc_map.get(mode, "YhhmEf")
+        prompt = params.get("prompt", "")
+        model_key = params.get("model_key", "veo_3_1_t2v_fast")
+        aspect_ratio = params.get("aspect_ratio", "VIDEO_ASPECT_RATIO_LANDSCAPE")
+        aspect_enum = self._map_video_aspect_ratio_enum(aspect_ratio)
+
+        seed1 = str(uuid.uuid4()).upper()
+        seed2 = str(uuid.uuid4()).upper()
+        batch_uuid = str(uuid.uuid4()).upper()
+        derived_media_id = self._derive_media_id_from_seed(seed1)
+
+        h = [None, None, [[[prompt]]]]
+        metadata = [None, None, None, None, seed1, seed2]
+        context_header = [
+            None, 22, None, None, None, project_id, None, None, None, None,
+            [recaptcha_token, 1]
+        ]
+        batch_info = [batch_uuid, 1]
+
+        if mode == "start":
+            start_id = params.get("start_media_id", "")
+            inner_item = [h, model_key, aspect_enum, None, [None, start_id], metadata]
+        elif mode == "start_end":
+            start_id = params.get("start_media_id", "")
+            end_id = params.get("end_media_id", "")
+            inner_item = [h, model_key, aspect_enum, None, [None, start_id], [None, end_id], metadata]
+        elif mode == "references":
+            ref_ids = params.get("reference_media_ids", [])
+            ref_list = [[None, r_id] for r_id in ref_ids if r_id]
+            inner_item = [h, ref_list, model_key, aspect_enum, None, metadata]
+        elif mode == "extend":
+            vid_id = params.get("video_media_id", "")
+            inner_item = [[None, vid_id], h, model_key, aspect_enum, None, metadata]
+        elif mode == "upsample":
+            vid_id = params.get("video_media_id", "")
+            resolution = str(params.get("resolution", ""))
+            res_enum = 2 if "4K" in resolution.upper() else 1
+            inner_item = [None] * 32
+            inner_item[0] = [None, vid_id]
+            inner_item[2] = aspect_enum
+            inner_item[3] = random.randint(1, 99999)
+            inner_item[4] = metadata
+            inner_item[6] = res_enum
+            inner_item[31] = model_key
+        else:
+            inner_item = [h, model_key, aspect_enum, None, metadata]
+
+        argument = [[inner_item], context_header, batch_info]
+
+        payload = await self._current_rpc(
+            rpc_id=rpc_id,
+            argument=argument,
+            google_cookies=token_obj.google_cookies,
+            token_id=token_obj.id,
+            project_id=project_id,
+            timeout=75,
+        )
+
+        media_id = derived_media_id
+        scene_id = str(uuid.uuid4())
+        try:
+            if isinstance(payload, list) and len(payload) > 3 and isinstance(payload[3], list) and payload[3]:
+                first_media = payload[3][0]
+                if isinstance(first_media, list) and len(first_media) >= 3:
+                    media_id = str(first_media[0] or derived_media_id)
+                    scene_id = str(first_media[2] or scene_id)
+        except Exception:
+            pass
+
+        operations = [
+            {
+                "operation": {"name": media_id},
+                "name": media_id,
+                "mediaName": media_id,
+                "projectId": project_id,
+                "sceneId": scene_id,
+                "status": "MEDIA_GENERATION_STATUS_PENDING",
+            }
+        ]
+        debug_logger.log_info(f"[RPC {rpc_id}] 视频任务提交成功: media_id={media_id}, model={model_key}")
+        return operations, _safe_updated_flow_cookies(self, token_obj.google_cookies)
+
+    async def check_video_status_rpc(
+        self,
+        token_obj: Any,
+        operations: List[Dict[str, Any]],
+        project_id: Optional[str] = None,
+        proxy: Optional[str] = None,
+    ) -> Tuple[Dict[str, Any], str]:
+        """通过 jwpduf 轮询视频生成状态，成功时自动调用 as29s 补齐视频直链。"""
+        media_ids = []
+        proj = project_id or getattr(token_obj, "current_project_id", None)
+        for op in operations or []:
+            if not isinstance(op, dict):
+                continue
+            m_id = op.get("mediaName") or op.get("name") or (op.get("operation") or {}).get("name")
+            if m_id:
+                media_ids.append(str(m_id))
+            if not proj and op.get("projectId"):
+                proj = str(op.get("projectId"))
+
+        if not media_ids:
+            raise ValueError("check_video_status_rpc 缺少有效的 media_id")
+
+        argument = [None, None, [[m_id] for m_id in media_ids]]
+
+        payload = await self._current_rpc(
+            rpc_id="jwpduf",
+            argument=argument,
+            google_cookies=token_obj.google_cookies,
+            token_id=token_obj.id,
+            project_id=proj,
+        )
+
+        media_items = []
+        if isinstance(payload, list) and len(payload) > 2 and isinstance(payload[2], list):
+            media_items = payload[2]
+
+        normalized_media_list = []
+        for idx, m_id in enumerate(media_ids):
+            item = media_items[idx] if idx < len(media_items) else (media_items[0] if media_items else None)
+            status_str = "MEDIA_GENERATION_STATUS_PROCESSING"
+            video_url = ""
+            item_proj = proj or ""
+
+            if isinstance(item, list) and len(item) > 5:
+                m_id = str(item[0] or m_id)
+                item_proj = str(item[1] or item_proj)
+                meta_block = item[5]
+                if isinstance(meta_block, list) and len(meta_block) > 8:
+                    st_arr = meta_block[8]
+                    code = st_arr[0] if isinstance(st_arr, list) and st_arr else st_arr
+                    if code == 3:
+                        status_str = "MEDIA_GENERATION_STATUS_SUCCESSFUL"
+                    elif code in (4, 5, 7):
+                        status_str = "MEDIA_GENERATION_STATUS_FAILED"
+                    else:
+                        status_str = "MEDIA_GENERATION_STATUS_PROCESSING"
+
+                item_str = json.dumps(item)
+                m_vurl = re.search(r'https://flow-content\.google/video/[^\s"\'\\]+', item_str)
+                if m_vurl:
+                    video_url = m_vurl.group(0).replace("\\u0026", "&").replace("\\", "")
+
+            if status_str == "MEDIA_GENERATION_STATUS_SUCCESSFUL" and not video_url:
+                try:
+                    media_detail, _ = await self.get_media_rpc(
+                        token_obj=token_obj,
+                        media_name=m_id,
+                        project_id=item_proj or proj,
+                        proxy=proxy,
+                    )
+                    video_url = media_detail.get("url") or ""
+                except Exception as me:
+                    debug_logger.log_warning(f"[RPC as29s] 补取视频直链异常: {me}")
+
+            normalized_media_list.append({
+                "name": m_id,
+                "projectId": item_proj,
+                "mediaMetadata": {
+                    "mediaStatus": {
+                        "mediaGenerationStatus": status_str,
+                    }
+                },
+                "video": {
+                    "fifeUrl": video_url,
+                    "url": video_url,
+                    "generatedVideo": {
+                        "aspectRatio": "VIDEO_ASPECT_RATIO_LANDSCAPE",
+                    }
+                }
+            })
+
+        return {
+            "media": normalized_media_list,
+        }, _safe_updated_flow_cookies(self, token_obj.google_cookies)

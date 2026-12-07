@@ -6,13 +6,17 @@ import importlib
 import sys
 import json
 from datetime import datetime, timezone
-from fastapi import APIRouter, Depends, HTTPException, Header, Request, Response
+from fastapi import APIRouter, Depends, HTTPException, Header, Query, Request, Response, WebSocket, WebSocketDisconnect
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 from typing import Optional, List, Dict, Any, Literal
 import secrets
 import time
 import re
+import io
+import shutil
+from pathlib import Path
+from PIL import Image, ImageOps
 import urllib.error
 import urllib.request
 from urllib.parse import urlparse
@@ -30,7 +34,7 @@ from ..core.config import (
     FLOW2API_TEAM_CAPTCHA_METHOD,
     FLOW2API_TEAM_CAPTCHA_TASK_TYPE,
 )
-from ..core.models import Token
+from ..core.models import Token, WebhookConfig, WebhookConfigRequest
 from ..core.browser_runtime_status import (
     fail_runtime_prepare,
     finish_runtime_prepare,
@@ -791,6 +795,10 @@ class GenerationConfigRequest(BaseModel):
     image_timeout: Optional[int] = None
     video_timeout: Optional[int] = None
     max_retries: Optional[int] = None
+    image_fallback_attempts: Optional[int] = None
+    video_fallback_attempts: Optional[int] = None
+    auto_upscale_enabled: Optional[bool] = None
+    upscale_engine: Optional[str] = None
 
 
 class CallLogicConfigRequest(BaseModel):
@@ -1025,11 +1033,29 @@ async def get_tokens(token: str = Depends(verify_admin_token)):
             return value.replace(tzinfo=timezone.utc)
         return value.astimezone(timezone.utc)
 
-    return [
-        {
-        "id": row.get("id"),
-        "st": row.get("st"),  # Session Token for editing
-        "at": row.get("at"),  # Access Token for editing (从ST转换而来)
+    result = []
+    for row in token_rows:
+        cookie_text = row.get("google_cookies") or ""
+        has_osid = False
+        has_sid = False
+        if cookie_text:
+            try:
+                from ..services.browser_cookie_utils import cookie_pairs_for_url
+                pairs = cookie_pairs_for_url(cookie_text)
+                c_names = {p[0] for p in pairs}
+                has_osid = bool(c_names & {"OSID", "__Secure-OSID"})
+                has_sid = bool(c_names & {"SID", "HSID", "SSID", "APISID", "SAPISID", "__Secure-1PSID", "__Secure-3PSID"})
+            except Exception:
+                pass
+
+        has_valid_cookie = bool(has_osid and has_sid)
+        at_val = row.get("at") or ""
+        is_cookie_auth = bool(has_valid_cookie or row.get("protocol_mode") == "protocol" or at_val == "flow-frontend-cookie" or bool(cookie_text))
+
+        item = {
+            "id": row.get("id"),
+            "st": row.get("st"),  # Session Token for editing
+            "at": row.get("at"),  # Access Token for editing (从ST转换而来)
             "at_expires": to_iso(row.get("at_expires"))
             if row.get("at_expires")
             else None,  # 🆕 AT过期时间
@@ -1037,59 +1063,61 @@ async def get_tokens(token: str = Depends(verify_admin_token)):
                 normalize_dt(row.get("at_expires"))
                 and normalize_dt(row.get("at_expires")) <= now
             ),
-        "at_expiring_within_1h": bool(
-            normalize_dt(row.get("at_expires"))
-            and normalize_dt(row.get("at_expires")) > now
-            and (normalize_dt(row.get("at_expires")) - now).total_seconds() < 3600
-        ),
-        "token": row.get("at"),  # 兼容前端 token.token 的访问方式
-        "email": row.get("email"),
-        "name": row.get("name"),
-        "remark": row.get("remark"),
-        "is_active": bool(row.get("is_active")),
+            "at_expiring_within_1h": bool(
+                normalize_dt(row.get("at_expires"))
+                and normalize_dt(row.get("at_expires")) > now
+                and (normalize_dt(row.get("at_expires")) - now).total_seconds() < 3600
+            ),
+            "token": row.get("at"),  # 兼容前端 token.token 的访问方式
+            "email": row.get("email"),
+            "name": row.get("name"),
+            "remark": row.get("remark"),
+            "is_active": bool(row.get("is_active")),
             "created_at": to_iso(row.get("created_at"))
             if row.get("created_at")
             else None,
             "last_used_at": to_iso(row.get("last_used_at"))
             if row.get("last_used_at")
             else None,
-        "use_count": row.get("use_count"),
-        "credits": row.get("credits"),  # 🆕 余额
-        "user_paygate_tier": row.get("user_paygate_tier"),
-        "current_project_id": row.get("current_project_id"),  # 🆕 项目ID
-        "current_project_name": row.get("current_project_name"),  # 🆕 项目名称
-        "captcha_proxy_url": row.get("captcha_proxy_url") or "",
-        "extension_route_key": row.get("extension_route_key") or "",
-        "protocol_mode": row.get("protocol_mode") or "session",
-        "google_cookies": row.get("google_cookies") or "",
-        "login_account": row.get("login_account") or "",
-        "login_password": row.get("login_password") or "",
-        "proxy_url": row.get("proxy_url") or "",
-        "auto_refresh_enabled": bool(row.get("auto_refresh_enabled", True)),
-        "refresh_interval_minutes": row.get("refresh_interval_minutes") or 30,
+            "use_count": row.get("use_count"),
+            "credits": row.get("credits"),  # 🆕 余额
+            "user_paygate_tier": row.get("user_paygate_tier"),
+            "current_project_id": row.get("current_project_id"),  # 🆕 项目ID
+            "current_project_name": row.get("current_project_name"),  # 🆕 项目名称
+            "captcha_proxy_url": row.get("captcha_proxy_url") or "",
+            "extension_route_key": row.get("extension_route_key") or "",
+            "protocol_mode": row.get("protocol_mode") or "session",
+            "google_cookies": row.get("google_cookies") or "",
+            "has_valid_cookie": has_valid_cookie,
+            "is_cookie_auth": is_cookie_auth,
+            "login_account": row.get("login_account") or "",
+            "login_password": row.get("login_password") or "",
+            "proxy_url": row.get("proxy_url") or "",
+            "auto_refresh_enabled": bool(row.get("auto_refresh_enabled", True)),
+            "refresh_interval_minutes": row.get("refresh_interval_minutes") or 30,
             "last_st_refresh_at": to_iso(row.get("last_st_refresh_at"))
             if row.get("last_st_refresh_at")
             else None,
-        "last_st_refresh_result": _sanitize_refresh_result(
-            row.get("last_st_refresh_result")
-        ),
-        "image_enabled": bool(row.get("image_enabled")),
-        "video_enabled": bool(row.get("video_enabled")),
-        "image_concurrency": row.get("image_concurrency"),
-        "video_concurrency": row.get("video_concurrency"),
-        "image_count": row.get("image_count", 0),
-        "video_count": row.get("video_count", 0),
-        "error_count": row.get("error_count", 0),
-        "today_error_count": row.get("today_error_count", 0),
-        "consecutive_error_count": row.get("consecutive_error_count", 0),
+            "last_st_refresh_result": _sanitize_refresh_result(
+                row.get("last_st_refresh_result")
+            ),
+            "image_enabled": bool(row.get("image_enabled")),
+            "video_enabled": bool(row.get("video_enabled")),
+            "image_concurrency": row.get("image_concurrency"),
+            "video_concurrency": row.get("video_concurrency"),
+            "image_count": row.get("image_count", 0),
+            "video_count": row.get("video_count", 0),
+            "error_count": row.get("error_count", 0),
+            "today_error_count": row.get("today_error_count", 0),
+            "consecutive_error_count": row.get("consecutive_error_count", 0),
             "last_error_at": to_iso(row.get("last_error_at"))
             if row.get("last_error_at")
             else None,
-        "ban_reason": row.get("ban_reason"),
-        "banned_at": to_iso(row.get("banned_at")) if row.get("banned_at") else None,
+            "ban_reason": row.get("ban_reason"),
+            "banned_at": to_iso(row.get("banned_at")) if row.get("banned_at") else None,
         }
-        for row in token_rows
-    ]  # 直接返回数组,兼容前端
+        result.append(item)
+    return result
 
 
 @router.post("/api/tokens")
@@ -1239,14 +1267,14 @@ async def delete_token(token_id: int, token: str = Depends(verify_admin_token)):
 @router.post("/api/tokens/{token_id}/enable")
 async def enable_token(token_id: int, token: str = Depends(verify_admin_token)):
     """Enable token"""
-    await token_manager.enable_token(token_id)
+    await token_manager.enable_token(token_id, reason="管理员手动启用")
     return {"success": True, "message": "Token已启用"}
 
 
 @router.post("/api/tokens/{token_id}/disable")
 async def disable_token(token_id: int, token: str = Depends(verify_admin_token)):
     """Disable token"""
-    await token_manager.disable_token(token_id)
+    await token_manager.disable_token(token_id, reason="管理员手动禁用")
     return {"success": True, "message": "Token已禁用"}
 
 
@@ -1453,19 +1481,22 @@ async def import_tokens(
                         auto_refresh_enabled=item.auto_refresh_enabled,
                         refresh_interval_minutes=item.refresh_interval_minutes,
                     )
-                    should_enable = item.is_active and not is_expired
-                    if not should_enable:
-                        await token_manager.disable_token(new_token.id)
-                        new_token.is_active = False
-                    if concurrency_manager:
-                        await concurrency_manager.reset_token(
-                            new_token.id,
-                            image_concurrency=item.image_concurrency,
-                            video_concurrency=item.video_concurrency,
-                        )
-                    await token_manager.mark_cookie_validated(new_token.id, email)
-                    existing_by_email[email.lower()] = new_token
                     added += 1
+                    try:
+                        should_enable = item.is_active and not is_expired
+                        if not should_enable:
+                            await token_manager.disable_token(new_token.id)
+                            new_token.is_active = False
+                        if concurrency_manager:
+                            await concurrency_manager.reset_token(
+                                new_token.id,
+                                image_concurrency=item.image_concurrency,
+                                video_concurrency=item.video_concurrency,
+                            )
+                        await token_manager.mark_cookie_validated(new_token.id, email)
+                        existing_by_email[email.lower()] = new_token
+                    except Exception as e_minor:
+                        debug_logger.log_warning(f"[IMPORT] 账号已导入但辅助标记异常: {e_minor}")
 
             except Exception as e:
                 errors.append(f"第{idx + 1}项 ({email or detected_email}): {str(e)}")
@@ -1605,14 +1636,18 @@ async def test_proxy_connectivity(
 
 @router.get("/api/config/generation")
 async def get_generation_config(token: str = Depends(verify_admin_token)):
-    """Get generation timeout configuration"""
-    config = await db.get_generation_config()
+    """Get generation timeout and super-resolution configuration"""
+    cfg = await db.get_generation_config()
     return {
         "success": True,
         "config": {
-            "image_timeout": config.image_timeout,
-            "video_timeout": config.video_timeout,
-            "max_retries": config.max_retries,
+            "image_timeout": cfg.image_timeout if cfg else 300,
+            "video_timeout": cfg.video_timeout if cfg else 1500,
+            "max_retries": cfg.max_retries if cfg else 3,
+            "image_fallback_attempts": getattr(cfg, "image_fallback_attempts", 1) if cfg else 1,
+            "video_fallback_attempts": getattr(cfg, "video_fallback_attempts", 1) if cfg else 1,
+            "auto_upscale_enabled": getattr(cfg, "auto_upscale_enabled", True) if cfg else True,
+            "upscale_engine": getattr(cfg, "upscale_engine", "lanczos3") if cfg else "lanczos3",
         },
     }
 
@@ -1621,11 +1656,15 @@ async def get_generation_config(token: str = Depends(verify_admin_token)):
 async def update_generation_config(
     request: GenerationConfigRequest, token: str = Depends(verify_admin_token)
 ):
-    """Update generation timeout configuration"""
+    """Update generation timeout and super-resolution configuration"""
     await db.update_generation_config(
         image_timeout=request.image_timeout,
         video_timeout=request.video_timeout,
         max_retries=request.max_retries,
+        image_fallback_attempts=request.image_fallback_attempts,
+        video_fallback_attempts=request.video_fallback_attempts,
+        auto_upscale_enabled=request.auto_upscale_enabled,
+        upscale_engine=request.upscale_engine,
     )
 
     # 🔥 Hot reload: sync database config to memory
@@ -1725,6 +1764,16 @@ async def health_check():
 async def get_stats(token: str = Depends(verify_admin_token)):
     """Get statistics for dashboard"""
     return await db.get_dashboard_stats()
+
+
+@router.get("/api/live-tasks")
+async def get_live_tasks(token: str = Depends(verify_admin_token)):
+    """Get active live generating tasks."""
+    stats = await db.get_dashboard_stats()
+    return {
+        "success": True,
+        "live_tasks": stats.get("live_tasks", [])
+    }
 
 
 @router.get("/api/logs")
@@ -1885,6 +1934,10 @@ async def update_generation_timeout(
         image_timeout=request.image_timeout,
         video_timeout=request.video_timeout,
         max_retries=request.max_retries,
+        image_fallback_attempts=request.image_fallback_attempts,
+        video_fallback_attempts=request.video_fallback_attempts,
+        auto_upscale_enabled=request.auto_upscale_enabled,
+        upscale_engine=request.upscale_engine,
     )
 
     # 🔥 Hot reload: sync database config to memory
@@ -2785,6 +2838,16 @@ async def plugin_update_token(
                 auto_enable_on_update=plugin_config.auto_enable_on_update,
             )
             await token_manager.mark_cookie_validated(existing_token.id, email)
+            try:
+                from ..services.webhook_service import get_webhook_service
+                get_webhook_service(db).mark_token_recovered(existing_token.id)
+            except Exception:
+                pass
+            try:
+                from ..services.plugin_sync_service import plugin_sync_coordinator
+                await plugin_sync_coordinator.mark_synced(email)
+            except Exception:
+                pass
 
             # Check if auto-enable is enabled and token is disabled
             if plugin_config.auto_enable_on_update and not existing_token.is_active:
@@ -2817,6 +2880,11 @@ async def plugin_update_token(
                 auto_refresh_enabled=True,
                 refresh_interval_minutes=30,
             )
+            try:
+                from ..services.plugin_sync_service import plugin_sync_coordinator
+                await plugin_sync_coordinator.mark_synced(new_token.email)
+            except Exception:
+                pass
 
             return {
                 "success": True,
@@ -2887,3 +2955,418 @@ async def plugin_check_tokens(
         )
 
     return {"success": True, "tokens": tokens}
+
+
+@router.websocket("/api/plugin/ws")
+async def plugin_sync_websocket(
+    websocket: WebSocket,
+    token: str = Query(""),
+    email: str = Query(""),
+):
+    """WebSocket channel for real-time sync instructions to Token Updater extensions."""
+    plugin_config = await db.get_plugin_config()
+    expected = str(plugin_config.connection_token or "")
+    if not expected or not token or not secrets.compare_digest(token.strip(), expected):
+        await websocket.close(code=4001, reason="Invalid connection token")
+        return
+
+    await websocket.accept()
+    from ..services.plugin_sync_service import plugin_sync_coordinator
+
+    client_ip = websocket.client.host if websocket.client else ""
+    current_email = str(email or "").strip().lower()
+    if current_email:
+        await plugin_sync_coordinator.register_ws(current_email, websocket, client_ip=client_ip)
+        pending = await plugin_sync_coordinator.consume_pending_sync(current_email, client_ip=client_ip)
+        if pending:
+            try:
+                await websocket.send_json({
+                    "action": "sync_now",
+                    "email": current_email,
+                    "reason": pending.get("reason", "pending"),
+                    "manual": bool(pending.get("manual")),
+                })
+            except Exception:
+                pass
+
+    try:
+        while True:
+            raw = await websocket.receive_text()
+            try:
+                msg = json.loads(raw) if raw else {}
+            except Exception:
+                msg = {}
+            msg_type = str(msg.get("type") or "").strip().lower()
+            msg_email = str(msg.get("email") or current_email or "").strip().lower()
+            if msg_email and msg_email != current_email:
+                if current_email:
+                    await plugin_sync_coordinator.unregister_ws(current_email, websocket)
+                current_email = msg_email
+                await plugin_sync_coordinator.register_ws(current_email, websocket, client_ip=client_ip)
+                pending = await plugin_sync_coordinator.consume_pending_sync(current_email, client_ip=client_ip)
+                if pending:
+                    await websocket.send_json({
+                        "action": "sync_now",
+                        "email": current_email,
+                        "reason": pending.get("reason", "pending"),
+                        "manual": bool(pending.get("manual")),
+                    })
+            elif current_email:
+                await plugin_sync_coordinator.touch_presence(current_email, client_ip=client_ip, via="websocket")
+
+            if msg_type == "ping":
+                await websocket.send_json({"type": "pong", "ts": time.time()})
+    except WebSocketDisconnect:
+        pass
+    except Exception:
+        pass
+    finally:
+        if current_email:
+            await plugin_sync_coordinator.unregister_ws(current_email, websocket)
+
+
+@router.get("/api/plugin/pending-sync")
+async def plugin_get_pending_sync(
+    request: Request,
+    email: str = Query(""),
+    authorization: Optional[str] = Header(None),
+):
+    """Polling fallback for extension heartbeat alarms when WebSocket was suspended."""
+    await _verify_plugin_connection_token(authorization)
+    from ..services.plugin_sync_service import plugin_sync_coordinator
+
+    client_ip = request.client.host if request.client else ""
+    cmd = await plugin_sync_coordinator.consume_pending_sync(email, client_ip=client_ip)
+    if cmd:
+        return {
+            "success": True,
+            "should_sync": True,
+            "reason": cmd.get("reason", "server_requested"),
+            "manual": bool(cmd.get("manual")),
+        }
+    return {"success": True, "should_sync": False}
+
+
+@router.post("/api/tokens/{token_id}/request-plugin-sync")
+async def request_token_plugin_sync(token_id: int, token: str = Depends(verify_admin_token)):
+    """Manually push a sync-now instruction to the browser extension bound to this token."""
+    target = await db.get_token(token_id)
+    if not target:
+        raise HTTPException(status_code=404, detail="Token not found")
+    email = str(target.login_account or target.email or "").strip().lower()
+    if not email or email.endswith("@flow.local"):
+        raise HTTPException(status_code=400, detail="该账号尚未绑定有效 Google 邮箱，无法定位插件")
+
+    from ..services.plugin_sync_service import plugin_sync_coordinator
+    res = await plugin_sync_coordinator.request_sync(email, reason="admin_manual_trigger", manual=True)
+    if res.get("pushed_ws"):
+        msg = f"已通过实时通道向 {email} 的浏览器插件下发立即同步指令"
+    else:
+        msg = f"插件当前处于休眠/离线状态，指令已加入队列，将于 {email} 下次心跳（1分钟内）自动执行"
+    return {"success": True, "message": msg, **res}
+
+
+@router.get("/api/plugin/online-clients")
+async def get_online_plugin_clients(token: str = Depends(verify_admin_token)):
+    """List online Token Updater extension clients."""
+    from ..services.plugin_sync_service import plugin_sync_coordinator
+    clients = await plugin_sync_coordinator.get_online_clients()
+    return {"success": True, "clients": clients}
+
+
+# ========== WeCom Webhook Configuration Endpoints ==========
+
+@router.get("/api/webhook/config")
+async def get_webhook_config(token: str = Depends(verify_admin_token)):
+    """Get WeCom Webhook notification configuration."""
+    cfg = await db.get_webhook_config()
+    return {
+        "success": True,
+        "config": {
+            "enabled": cfg.enabled,
+            "wecom_webhook_url": cfg.wecom_webhook_url,
+            "msg_type": getattr(cfg, "msg_type", "markdown"),
+            "notify_on_expired": cfg.notify_on_expired,
+            "daily_report_enabled": cfg.daily_report_enabled,
+            "daily_report_time": cfg.daily_report_time,
+            "updated_at": cfg.updated_at.isoformat() if hasattr(cfg.updated_at, "isoformat") else cfg.updated_at,
+        }
+    }
+
+
+@router.post("/api/webhook/config")
+async def update_webhook_config(
+    request: WebhookConfigRequest,
+    token: str = Depends(verify_admin_token)
+):
+    """Update WeCom Webhook notification configuration."""
+    cfg = await db.update_webhook_config(
+        enabled=request.enabled,
+        wecom_webhook_url=request.wecom_webhook_url,
+        msg_type=request.msg_type,
+        notify_on_expired=request.notify_on_expired,
+        daily_report_enabled=request.daily_report_enabled,
+        daily_report_time=request.daily_report_time,
+    )
+    return {
+        "success": True,
+        "message": "企业微信通知配置已保存",
+        "config": {
+            "enabled": cfg.enabled,
+            "wecom_webhook_url": cfg.wecom_webhook_url,
+            "msg_type": getattr(cfg, "msg_type", "markdown"),
+            "notify_on_expired": cfg.notify_on_expired,
+            "daily_report_enabled": cfg.daily_report_enabled,
+            "daily_report_time": cfg.daily_report_time,
+            "updated_at": cfg.updated_at.isoformat() if hasattr(cfg.updated_at, "isoformat") else cfg.updated_at,
+        }
+    }
+
+
+@router.post("/api/webhook/test")
+async def test_webhook_notification(
+    request: Optional[dict] = None,
+    token: str = Depends(verify_admin_token)
+):
+    """Send a test message to WeCom Webhook."""
+    from ..services.webhook_service import get_webhook_service
+    custom_url = (request or {}).get("wecom_webhook_url") if isinstance(request, dict) else None
+    custom_msg_type = (request or {}).get("msg_type") if isinstance(request, dict) else None
+    ws = get_webhook_service(db)
+    success, msg = await ws.send_test_message(custom_url=custom_url, custom_msg_type=custom_msg_type)
+    return {
+        "success": success,
+        "message": msg
+    }
+
+
+@router.post("/api/webhook/send-report")
+async def send_webhook_daily_report_now(
+    request: Optional[dict] = None,
+    token: str = Depends(verify_admin_token)
+):
+    """Trigger daily generation and account summary report immediately."""
+    from ..services.webhook_service import get_webhook_service
+    custom_url = (request or {}).get("wecom_webhook_url") if isinstance(request, dict) else None
+    custom_msg_type = (request or {}).get("msg_type") if isinstance(request, dict) else None
+    ws = get_webhook_service(db)
+    success, msg = await ws.send_daily_report(custom_url=custom_url, custom_msg_type=custom_msg_type)
+    return {
+        "success": success,
+        "message": msg
+    }
+
+
+# ========== Media Storage & Cache File Management Endpoints ==========
+
+class MediaCleanupRequest(BaseModel):
+    cleanup_type: str = "all"  # 'all', '7d', '3d', '1d', 'all-image', 'all-video'
+
+
+@router.get("/api/media/stats")
+async def get_media_stats(token: str = Depends(verify_admin_token)):
+    """Get media storage stats (tmp directory usage and free disk space)."""
+    tmp_path = Path(__file__).resolve().parents[2] / "tmp"
+    tmp_path.mkdir(exist_ok=True)
+
+    img_count = 0
+    img_bytes = 0
+    vid_count = 0
+    vid_bytes = 0
+
+    for item in tmp_path.iterdir():
+        if item.is_file():
+            size = item.stat().st_size
+            ext = item.suffix.lower()
+            if ext in (".jpg", ".jpeg", ".png", ".webp"):
+                img_count += 1
+                img_bytes += size
+            elif ext in (".mp4", ".webm", ".mov"):
+                vid_count += 1
+                vid_bytes += size
+
+    total_bytes = img_bytes + vid_bytes
+    total_disk, used_disk, free_disk = shutil.disk_usage(str(tmp_path))
+
+    return {
+        "success": True,
+        "image_count": img_count,
+        "image_bytes": img_bytes,
+        "video_count": vid_count,
+        "video_bytes": vid_bytes,
+        "total_bytes": total_bytes,
+        "total_disk_bytes": total_disk,
+        "free_disk_bytes": free_disk,
+    }
+
+
+@router.get("/api/media/files")
+async def list_media_files(
+    media_type: str = "all",
+    limit: int = 50,
+    offset: int = 0,
+    token: str = Depends(verify_admin_token)
+):
+    """List media files in tmp/ sorted by mtime desc."""
+    tmp_path = Path(__file__).resolve().parents[2] / "tmp"
+    tmp_path.mkdir(exist_ok=True)
+
+    files = []
+    for item in tmp_path.iterdir():
+        if item.is_file() and not item.name.startswith("."):
+            ext = item.suffix.lower()
+            if ext in (".jpg", ".jpeg", ".png", ".webp"):
+                file_type = "image"
+            elif ext in (".mp4", ".webm", ".mov"):
+                file_type = "video"
+            else:
+                continue
+
+            if media_type != "all" and file_type != media_type:
+                continue
+
+            dimensions = None
+            resolution_label = "1K"
+            if file_type == "image":
+                try:
+                    with Image.open(item) as img:
+                        w, h = img.size
+                        dimensions = f"{w}×{h}"
+                        if w >= 3800 or h >= 3800:
+                            resolution_label = "4K"
+                        elif w >= 2000 or h >= 2000:
+                            resolution_label = "2K"
+                        else:
+                            resolution_label = "1K"
+                except Exception:
+                    pass
+            elif file_type == "video":
+                resolution_label = "MP4"
+
+            st = item.stat()
+            files.append({
+                "filename": item.name,
+                "type": file_type,
+                "size_bytes": st.st_size,
+                "mtime": st.st_mtime,
+                "dimensions": dimensions,
+                "resolution_label": resolution_label,
+                "thumbnail_url": f"/api/media/thumbnail/{item.name}",
+                "created_at": datetime.fromtimestamp(st.st_mtime, tz=timezone.utc).isoformat(),
+                "url": f"/tmp/{item.name}",
+            })
+
+    files.sort(key=lambda x: x["mtime"], reverse=True)
+    total_count = len(files)
+    paginated = files[offset: offset + limit]
+
+    return {
+        "success": True,
+        "total": total_count,
+        "files": paginated
+    }
+
+
+@router.get("/api/media/thumbnail/{filename}")
+async def get_media_thumbnail(filename: str, size: int = 160):
+    """Generate or retrieve a square thumbnail for a cached file."""
+    safe_name = Path(filename).name
+    tmp_path = Path(__file__).resolve().parents[2] / "tmp" / safe_name
+    if not tmp_path.is_file():
+        raise HTTPException(status_code=404, detail="文件不存在")
+
+    ext = tmp_path.suffix.lower()
+    if ext in (".jpg", ".jpeg", ".png", ".webp"):
+        try:
+            with Image.open(tmp_path) as img:
+                thumb = ImageOps.fit(img.convert("RGB"), (size, size), Image.Resampling.LANCZOS)
+                buf = io.BytesIO()
+                thumb.save(buf, format="JPEG", quality=82)
+                return Response(
+                    content=buf.getvalue(),
+                    media_type="image/jpeg",
+                    headers={
+                        "Cache-Control": "public, max-age=86400",
+                        "Content-Type": "image/jpeg",
+                    }
+                )
+        except Exception as e:
+            raise HTTPException(status_code=500, detail=str(e))
+    elif ext in (".mp4", ".webm", ".mov"):
+        svg = """<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 160 160" width="160" height="160">
+            <rect width="160" height="160" rx="12" fill="#0f172a"/>
+            <circle cx="80" cy="80" r="30" fill="#334155"/>
+            <polygon points="73,66 73,94 95,80" fill="#a855f7"/>
+            <text x="80" y="132" font-family="-apple-system, BlinkMacSystemFont, Roboto, sans-serif" font-size="12" font-weight="700" fill="#cbd5e1" text-anchor="middle">VIDEO MP4</text>
+        </svg>"""
+        return Response(content=svg, media_type="image/svg+xml", headers={"Cache-Control": "public, max-age=86400"})
+    else:
+        raise HTTPException(status_code=400, detail="不支持的媒体格式")
+
+
+@router.delete("/api/media/files/{filename}")
+async def delete_media_file(filename: str, token: str = Depends(verify_admin_token)):
+    """Delete a single cached file in tmp/."""
+    safe_name = Path(filename).name
+    tmp_path = Path(__file__).resolve().parents[2] / "tmp" / safe_name
+    if not tmp_path.is_file():
+        raise HTTPException(status_code=404, detail="文件不存在")
+    try:
+        tmp_path.unlink()
+        return {"success": True, "message": f"文件 {safe_name} 已删除"}
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+@router.post("/api/media/cleanup")
+async def cleanup_media_files(
+    request: MediaCleanupRequest,
+    token: str = Depends(verify_admin_token)
+):
+    """Clean up media files older than N days (or all)."""
+    tmp_path = Path(__file__).resolve().parents[2] / "tmp"
+    tmp_path.mkdir(exist_ok=True)
+
+    now = time.time()
+    cutoff_seconds = {
+        "1d": 86400,
+        "3d": 86400 * 3,
+        "7d": 86400 * 7,
+        "all": 0,
+        "all-video": 0,
+        "all-image": 0,
+    }.get(request.cleanup_type, 0)
+
+    deleted_count = 0
+    freed_bytes = 0
+
+    for item in tmp_path.iterdir():
+        if item.is_file() and not item.name.startswith("."):
+            ext = item.suffix.lower()
+            is_vid = ext in (".mp4", ".webm", ".mov")
+            is_img = ext in (".jpg", ".jpeg", ".png", ".webp")
+
+            if request.cleanup_type == "all-video" and not is_vid:
+                continue
+            if request.cleanup_type == "all-image" and not is_img:
+                continue
+
+            st = item.stat()
+            file_age = now - st.st_mtime
+            should_delete = (request.cleanup_type in ("all", "all-video", "all-image")) or (file_age >= cutoff_seconds)
+
+            if should_delete:
+                try:
+                    size = st.st_size
+                    item.unlink()
+                    deleted_count += 1
+                    freed_bytes += size
+                except Exception:
+                    pass
+
+    return {
+        "success": True,
+        "deleted_count": deleted_count,
+        "freed_bytes": freed_bytes,
+        "message": f"已清理 {deleted_count} 个文件，释放 {round(freed_bytes / (1024 * 1024), 2)} MB 空间"
+    }

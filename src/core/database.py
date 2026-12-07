@@ -3,6 +3,7 @@
 import asyncio
 import aiosqlite
 import json
+import re
 from contextlib import asynccontextmanager
 from datetime import date, datetime
 from typing import Optional, List, Dict, Any
@@ -23,6 +24,7 @@ from .models import (
     PluginConfig,
     CallLogicConfig,
     TokenRefreshConfig,
+    WebhookConfig,
 )
 
 
@@ -52,6 +54,64 @@ class Database:
     def _current_stats_date(self) -> str:
         """Return the logical date used by daily token statistics."""
         return date.today().isoformat()
+
+    @staticmethod
+    def _normalize_video_duration(value: Any) -> Optional[int]:
+        if value is None:
+            return None
+        try:
+            if isinstance(value, (int, float)):
+                duration = int(value)
+            else:
+                token = str(value).strip().lower().rstrip("s")
+                duration = int(float(token))
+        except Exception:
+            return None
+        return duration if duration in (4, 6, 8, 10) else None
+
+    @classmethod
+    def _estimate_video_credit_cost(cls, request_body: Any) -> int:
+        """Estimate Flow video point cost from stored request log metadata."""
+        if not request_body:
+            return 0
+        try:
+            payload = (
+                json.loads(request_body)
+                if isinstance(request_body, str)
+                else dict(request_body)
+            )
+        except Exception:
+            return 0
+
+        explicit_cost = payload.get("video_credit_cost")
+        try:
+            if explicit_cost is not None:
+                return max(0, int(explicit_cost))
+        except Exception:
+            pass
+
+        model = str(
+            payload.get("original_model") or payload.get("model") or ""
+        ).lower()
+        if not model:
+            return 0
+
+        if "veo_3_1" in model and "lite" in model:
+            return 10
+
+        if "omni" in model or "abra_" in model:
+            duration = cls._normalize_video_duration(
+                payload.get("video_duration_seconds")
+                or payload.get("duration_seconds")
+                or payload.get("durationSeconds")
+                or payload.get("duration")
+            )
+            if duration is None:
+                duration_match = re.search(r"(?:^|_)(4|6|8|10)s(?:_|$)", model)
+                duration = int(duration_match.group(1)) if duration_match else 6
+            return {4: 10, 6: 15, 8: 20, 10: 25}.get(duration, 15)
+
+        return 0
 
     @asynccontextmanager
     async def _connect(self, *, write: bool = False):
@@ -210,13 +270,13 @@ class Database:
         cursor = await db.execute("SELECT COUNT(*) FROM cache_config")
         count = await cursor.fetchone()
         if count[0] == 0:
-            cache_enabled = False
+            cache_enabled = True
             cache_timeout = 7200
             cache_base_url = None
 
             if config_dict:
                 cache_config = config_dict.get("cache", {})
-                cache_enabled = cache_config.get("enabled", False)
+                cache_enabled = cache_config.get("enabled", True)
                 cache_timeout = cache_config.get("timeout", 7200)
                 cache_base_url = cache_config.get("base_url", "")
                 # Convert empty string to None
@@ -424,7 +484,7 @@ class Database:
                 await db.execute("""
                     CREATE TABLE cache_config (
                         id INTEGER PRIMARY KEY DEFAULT 1,
-                        cache_enabled BOOLEAN DEFAULT 0,
+                        cache_enabled BOOLEAN DEFAULT 1,
                         cache_timeout INTEGER DEFAULT 7200,
                         cache_base_url TEXT,
                         created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
@@ -596,6 +656,10 @@ class Database:
             if await self._table_exists(db, "generation_config"):
                 generation_columns_to_add = [
                     ("max_retries", "INTEGER DEFAULT 3"),
+                    ("image_fallback_attempts", "INTEGER DEFAULT 1"),
+                    ("video_fallback_attempts", "INTEGER DEFAULT 1"),
+                    ("auto_upscale_enabled", "BOOLEAN DEFAULT 1"),
+                    ("upscale_engine", "TEXT DEFAULT 'lanczos3'"),
                 ]
 
                 for col_name, col_type in generation_columns_to_add:
@@ -736,6 +800,25 @@ class Database:
                         except Exception as e:
                             print(f"  ✗ Failed to add column '{col_name}': {e}")
 
+            # Check and add missing columns to tasks table
+            if await self._table_exists(db, "tasks"):
+                task_columns_to_add = [
+                    ("project_id", "TEXT"),
+                    ("media_name", "TEXT"),
+                    ("request_log_id", "INTEGER"),
+                ]
+                for col_name, col_type in task_columns_to_add:
+                    if not await self._column_exists(db, "tasks", col_name):
+                        try:
+                            await db.execute(
+                                f"ALTER TABLE tasks ADD COLUMN {col_name} {col_type}"
+                            )
+                            print(
+                                f"  ✓ Added column '{col_name}' to tasks table"
+                            )
+                        except Exception as e:
+                            print(f"  ✗ Failed to add column '{col_name}': {e}")
+
             # ========== Step 3: Ensure all config tables have default rows ==========
             # Note: This will NOT overwrite existing config rows
             # It only ensures missing rows are created with default values from setting.toml
@@ -834,6 +917,9 @@ class Database:
                     result_urls TEXT,
                     error_message TEXT,
                     scene_id TEXT,
+                    project_id TEXT,
+                    media_name TEXT,
+                    request_log_id INTEGER,
                     created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
                     completed_at TIMESTAMP,
                     FOREIGN KEY (token_id) REFERENCES tokens(id)
@@ -889,6 +975,10 @@ class Database:
                     image_timeout INTEGER DEFAULT 300,
                     video_timeout INTEGER DEFAULT 1500,
                     max_retries INTEGER DEFAULT 3,
+                    image_fallback_attempts INTEGER DEFAULT 1,
+                    video_fallback_attempts INTEGER DEFAULT 1,
+                    auto_upscale_enabled BOOLEAN DEFAULT 1,
+                    upscale_engine TEXT DEFAULT 'lanczos3',
                     updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
                 )
             """)
@@ -907,7 +997,7 @@ class Database:
             await db.execute("""
                 CREATE TABLE IF NOT EXISTS cache_config (
                     id INTEGER PRIMARY KEY DEFAULT 1,
-                    cache_enabled BOOLEAN DEFAULT 0,
+                    cache_enabled BOOLEAN DEFAULT 1,
                     cache_timeout INTEGER DEFAULT 7200,
                     cache_base_url TEXT,
                     created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
@@ -983,6 +1073,21 @@ class Database:
                     updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
                 )
             """)
+
+            await db.execute("""
+                CREATE TABLE IF NOT EXISTS webhook_config (
+                    id INTEGER PRIMARY KEY DEFAULT 1,
+                    enabled BOOLEAN DEFAULT 0,
+                    wecom_webhook_url TEXT DEFAULT '',
+                    msg_type TEXT DEFAULT 'text',
+                    notify_on_expired BOOLEAN DEFAULT 1,
+                    daily_report_enabled BOOLEAN DEFAULT 0,
+                    daily_report_time TEXT DEFAULT '22:00',
+                    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                    updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+                )
+            """)
+            await db.execute("INSERT OR IGNORE INTO webhook_config (id, enabled, wecom_webhook_url, msg_type, notify_on_expired, daily_report_enabled, daily_report_time) VALUES (1, 0, '', 'text', 1, 0, '22:00')")
 
             # Create indexes
             await db.execute("CREATE INDEX IF NOT EXISTS idx_task_id ON tasks(task_id)")
@@ -1258,7 +1363,7 @@ class Database:
             rows = await cursor.fetchall()
             return [dict(row) for row in rows]
 
-    async def get_dashboard_stats(self) -> Dict[str, int]:
+    async def get_dashboard_stats(self) -> Dict[str, Any]:
         """Get dashboard counters with aggregated SQL queries"""
         async with self._connect() as db:
             db.row_factory = aiosqlite.Row
@@ -1267,7 +1372,8 @@ class Database:
             token_cursor = await db.execute("""
                 SELECT
                     COUNT(*) AS total_tokens,
-                    COALESCE(SUM(CASE WHEN is_active = 1 THEN 1 ELSE 0 END), 0) AS active_tokens
+                    COALESCE(SUM(CASE WHEN is_active = 1 THEN 1 ELSE 0 END), 0) AS active_tokens,
+                    COALESCE(SUM(CASE WHEN is_active = 1 THEN credits ELSE 0 END), 0) AS active_credits
                 FROM tokens
             """)
             token_row = await token_cursor.fetchone()
@@ -1290,15 +1396,219 @@ class Database:
             token_data = dict(token_row) if token_row else {}
             stats_data = dict(stats_row) if stats_row else {}
 
+            video_logs_cursor = await db.execute("""
+                SELECT request_body, created_at
+                FROM request_logs
+                WHERE operation = 'generate_video' AND status_code = 200
+            """)
+            total_video_credits = 0
+            today_video_credits = 0
+            for row in await video_logs_cursor.fetchall():
+                cost = self._estimate_video_credit_cost(row[0])
+                total_video_credits += cost
+                created_at = str(row[1] or "")
+                if created_at.startswith(today) or created_at.split(" ")[0] == today:
+                    today_video_credits += cost
+
+            # 统计今日明细、成功率、平均耗时
+            today_req_cursor = await db.execute("""
+                SELECT operation, status_code, duration, request_body
+                FROM request_logs
+                WHERE date(created_at, 'localtime') = date('now', 'localtime')
+            """)
+            today_rows = await today_req_cursor.fetchall()
+            today_total_calls = len(today_rows)
+            today_success_calls = 0
+            today_images_1k = 0
+            today_images_2k = 0
+            today_images_4k = 0
+            today_videos_t2v = 0
+            today_videos_i2v = 0
+            today_log_images = 0
+            today_log_videos = 0
+            durations = []
+
+            for r in today_rows:
+                sc = r["status_code"]
+                op = str(r["operation"] or "")
+                dur = float(r["duration"] or 0)
+                if sc == 200:
+                    today_success_calls += 1
+                    if dur > 0:
+                        durations.append(dur)
+                    try:
+                        req_data = (
+                            json.loads(r["request_body"])
+                            if r["request_body"]
+                            else {}
+                        )
+                    except Exception:
+                        req_data = {}
+                    model = str(
+                        req_data.get("model", "")
+                        or req_data.get("original_model", "")
+                    ).lower()
+                    if "image" in op or "图片" in op:
+                        today_log_images += 1
+                        if "4k" in model:
+                            today_images_4k += 1
+                        elif "2k" in model:
+                            today_images_2k += 1
+                        else:
+                            today_images_1k += 1
+                    elif "video" in op or "视频" in op:
+                        today_log_videos += 1
+                        if (
+                            req_data.get("has_images")
+                            or "i2v" in model
+                            or "r2v" in model
+                        ):
+                            today_videos_i2v += 1
+                        else:
+                            today_videos_t2v += 1
+
+            today_success_rate = (
+                round((today_success_calls / today_total_calls) * 100, 1)
+                if today_total_calls > 0
+                else 100.0
+            )
+            today_avg_duration = (
+                round(sum(durations) / len(durations), 1) if durations else 0.0
+            )
+
+            # 24小时柱状分布 (按图片 / 视频分别统计)
+            c24 = await db.execute("""
+                SELECT strftime('%H', datetime(created_at, 'localtime')) as hr,
+                       SUM(CASE WHEN operation = 'generate_image' OR operation = '图片兜底' THEN 1 ELSE 0 END) as img_count,
+                       SUM(CASE WHEN operation = 'generate_video' OR operation = '视频兜底' THEN 1 ELSE 0 END) as vid_count,
+                       count(*) as total
+                FROM request_logs
+                WHERE date(created_at, 'localtime') = date('now', 'localtime')
+                GROUP BY hr
+            """)
+            c24_rows = await c24.fetchall()
+            hr_map_total = {r[0]: r[3] for r in c24_rows}
+            hr_map_img = {r[0]: r[1] for r in c24_rows}
+            hr_map_vid = {r[0]: r[2] for r in c24_rows}
+            timeline_24h = [hr_map_total.get(f"{i:02d}", 0) for i in range(24)]
+            timeline_24h_image = [hr_map_img.get(f"{i:02d}", 0) for i in range(24)]
+            timeline_24h_video = [hr_map_vid.get(f"{i:02d}", 0) for i in range(24)]
+
+            # 7天分布
+            c7 = await db.execute("""
+                SELECT strftime('%m/%d', datetime(created_at, 'localtime')) as dy,
+                       SUM(CASE WHEN operation = 'generate_image' OR operation = '图片兜底' THEN 1 ELSE 0 END) as img_count,
+                       SUM(CASE WHEN operation = 'generate_video' OR operation = '视频兜底' THEN 1 ELSE 0 END) as vid_count,
+                       count(*) as total
+                FROM request_logs
+                WHERE date(created_at, 'localtime') >= date('now', 'localtime', '-6 days')
+                GROUP BY date(created_at, 'localtime')
+                ORDER BY date(created_at, 'localtime') ASC
+            """)
+            timeline_7d = [
+                {"day": r[0], "count": r[3], "images": r[1], "videos": r[2]}
+                for r in await c7.fetchall()
+            ]
+
+            # 30天分布
+            c30 = await db.execute("""
+                SELECT strftime('%m/%d', datetime(created_at, 'localtime')) as dy,
+                       SUM(CASE WHEN operation = 'generate_image' OR operation = '图片兜底' THEN 1 ELSE 0 END) as img_count,
+                       SUM(CASE WHEN operation = 'generate_video' OR operation = '视频兜底' THEN 1 ELSE 0 END) as vid_count,
+                       count(*) as total
+                FROM request_logs
+                WHERE date(created_at, 'localtime') >= date('now', 'localtime', '-29 days')
+                GROUP BY date(created_at, 'localtime')
+                ORDER BY date(created_at, 'localtime') ASC
+            """)
+            timeline_30d = [
+                {"day": r[0], "count": r[3], "images": r[1], "videos": r[2]}
+                for r in await c30.fetchall()
+            ]
+
+            # 实时进行中的任务 (过去5分钟内 status_code=102)
+            live_cursor = await db.execute("""
+                SELECT rl.id, rl.operation, rl.request_body, rl.status_text, rl.progress,
+                       COALESCE(rl.duration, 0) as logged_duration,
+                       ROUND((JULIANDAY('now') - JULIANDAY(rl.created_at)) * 86400.0, 1) as elapsed_seconds,
+                       t.email as token_email
+                FROM request_logs rl
+                LEFT JOIN tokens t ON rl.token_id = t.id
+                WHERE rl.status_code = 102
+                  AND datetime(COALESCE(rl.updated_at, rl.created_at), '+5 minutes') >= datetime('now')
+                ORDER BY rl.id DESC LIMIT 10
+            """)
+            live_tasks = []
+            for r in await live_cursor.fetchall():
+                try:
+                    req_data = (
+                        json.loads(r["request_body"])
+                        if r["request_body"]
+                        else {}
+                    )
+                except Exception:
+                    req_data = {}
+                op = str(r["operation"] or "")
+                task_type = "video" if "video" in op or "视频" in op else "image"
+                dur = (
+                    float(r["elapsed_seconds"])
+                    if r["elapsed_seconds"] is not None
+                    and float(r["elapsed_seconds"]) >= 0
+                    else float(r["logged_duration"] or 0)
+                )
+                live_tasks.append(
+                    {
+                        "id": r["id"],
+                        "type": task_type,
+                        "model": req_data.get("model", "Unknown"),
+                        "token_email": r["token_email"] or "未知",
+                        "status_text": r["status_text"] or "处理中",
+                        "progress": r["progress"] or 0,
+                        "prompt": req_data.get("prompt", "")[:60],
+                        "duration": round(dur, 1),
+                    }
+                )
+
+            today_images = max(
+                int(stats_data.get("today_images") or 0), today_log_images
+            )
+            today_videos = max(
+                int(stats_data.get("today_videos") or 0), today_log_videos
+            )
+            total_images = max(
+                int(stats_data.get("total_images") or 0), today_images
+            )
+            total_videos = max(
+                int(stats_data.get("total_videos") or 0), today_videos
+            )
+
             return {
                 "total_tokens": int(token_data.get("total_tokens") or 0),
                 "active_tokens": int(token_data.get("active_tokens") or 0),
-                "total_images": int(stats_data.get("total_images") or 0),
-                "total_videos": int(stats_data.get("total_videos") or 0),
+                "active_credits": int(token_data.get("active_credits") or 0),
+                "total_images": total_images,
+                "total_videos": total_videos,
+                "total_video_credits": int(total_video_credits),
                 "total_errors": int(stats_data.get("total_errors") or 0),
-                "today_images": int(stats_data.get("today_images") or 0),
-                "today_videos": int(stats_data.get("today_videos") or 0),
+                "today_images": today_images,
+                "today_videos": today_videos,
+                "today_video_credits": int(today_video_credits),
                 "today_errors": int(stats_data.get("today_errors") or 0),
+                "today_total_calls": today_total_calls,
+                "today_success_calls": today_success_calls,
+                "today_success_rate": today_success_rate,
+                "today_avg_duration": today_avg_duration,
+                "today_images_1k": today_images_1k,
+                "today_images_2k": today_images_2k,
+                "today_images_4k": today_images_4k,
+                "today_videos_t2v": today_videos_t2v,
+                "today_videos_i2v": today_videos_i2v,
+                "timeline_24h": timeline_24h,
+                "timeline_24h_image": timeline_24h_image,
+                "timeline_24h_video": timeline_24h_video,
+                "timeline_7d": timeline_7d,
+                "timeline_30d": timeline_30d,
+                "live_tasks": live_tasks,
             }
 
     async def get_system_info_stats(self) -> Dict[str, int]:
@@ -1362,6 +1672,7 @@ class Database:
             "google_cookies", "st", "at", "at_expires", "credits",
             "user_paygate_tier", "last_st_refresh_at", "last_st_refresh_result",
             "email", "login_account", "name",
+            "is_active", "ban_reason", "banned_at",
         }
         if not kwargs or not set(kwargs).issubset(allowed):
             raise ValueError("Invalid cookie refresh fields")
@@ -1442,8 +1753,8 @@ class Database:
         async with self._connect(write=True) as db:
             cursor = await db.execute(
                 """
-                INSERT INTO tasks (task_id, token_id, model, prompt, status, progress, scene_id)
-                VALUES (?, ?, ?, ?, ?, ?, ?)
+                INSERT INTO tasks (task_id, token_id, model, prompt, status, progress, scene_id, project_id, media_name, request_log_id)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
                 (
                     task.task_id,
@@ -1453,6 +1764,9 @@ class Database:
                     task.status,
                     task.progress,
                     task.scene_id,
+                    getattr(task, "project_id", None),
+                    getattr(task, "media_name", None),
+                    getattr(task, "request_log_id", None),
                 ),
             )
             await db.commit()
@@ -1762,6 +2076,10 @@ class Database:
         image_timeout: Optional[int] = None,
         video_timeout: Optional[int] = None,
         max_retries: Optional[int] = None,
+        image_fallback_attempts: Optional[int] = None,
+        video_fallback_attempts: Optional[int] = None,
+        auto_upscale_enabled: Optional[bool] = None,
+        upscale_engine: Optional[str] = None,
     ):
         """Update generation configuration"""
         async with self._connect(write=True) as db:
@@ -1789,29 +2107,68 @@ class Database:
             except Exception:
                 normalized_max_retries = 3
 
+            try:
+                normalized_image_fallback = (
+                    max(0, int(image_fallback_attempts))
+                    if image_fallback_attempts is not None
+                    else max(0, int(current.get("image_fallback_attempts", 1)))
+                )
+            except Exception:
+                normalized_image_fallback = 1
+
+            try:
+                normalized_video_fallback = (
+                    max(0, int(video_fallback_attempts))
+                    if video_fallback_attempts is not None
+                    else max(0, int(current.get("video_fallback_attempts", 1)))
+                )
+            except Exception:
+                normalized_video_fallback = 1
+
+            normalized_auto_upscale = (
+                bool(auto_upscale_enabled)
+                if auto_upscale_enabled is not None
+                else bool(current.get("auto_upscale_enabled", 1))
+            )
+            normalized_engine = (
+                str(upscale_engine).strip().lower()
+                if upscale_engine is not None and str(upscale_engine).strip()
+                else str(current.get("upscale_engine", "lanczos3"))
+            )
+
             if row:
                 await db.execute(
                     """
                     UPDATE generation_config
-                    SET image_timeout = ?, video_timeout = ?, max_retries = ?, updated_at = CURRENT_TIMESTAMP
+                    SET image_timeout = ?, video_timeout = ?, max_retries = ?,
+                        image_fallback_attempts = ?, video_fallback_attempts = ?,
+                        auto_upscale_enabled = ?, upscale_engine = ?, updated_at = CURRENT_TIMESTAMP
                     WHERE id = 1
                 """,
                     (
                         normalized_image_timeout,
                         normalized_video_timeout,
                         normalized_max_retries,
+                        normalized_image_fallback,
+                        normalized_video_fallback,
+                        1 if normalized_auto_upscale else 0,
+                        normalized_engine,
                     ),
                 )
             else:
                 await db.execute(
                     """
-                    INSERT INTO generation_config (id, image_timeout, video_timeout, max_retries)
-                    VALUES (1, ?, ?, ?)
+                    INSERT INTO generation_config (id, image_timeout, video_timeout, max_retries, image_fallback_attempts, video_fallback_attempts, auto_upscale_enabled, upscale_engine)
+                    VALUES (1, ?, ?, ?, ?, ?, ?, ?)
                 """,
                     (
                         normalized_image_timeout,
                         normalized_video_timeout,
                         normalized_max_retries,
+                        normalized_image_fallback,
+                        normalized_video_fallback,
+                        1 if normalized_auto_upscale else 0,
+                        normalized_engine,
                     ),
                 )
             await db.commit()
@@ -1847,6 +2204,10 @@ class Database:
             await db.commit()
 
     # Request log operations
+    async def create_log(self, **kwargs) -> int:
+        """Convenience helper to create a request log from kwargs."""
+        return await self.add_request_log(RequestLog(**kwargs))
+
     async def add_request_log(self, log: RequestLog) -> int:
         """Add request log and return log id"""
         async with self._connect(write=True) as db:
@@ -2159,7 +2520,7 @@ class Database:
                 new_enabled = (
                     enabled
                     if enabled is not None
-                    else current.get("cache_enabled", False)
+                    else current.get("cache_enabled", True)
                 )
                 new_timeout = (
                     timeout
@@ -2184,7 +2545,7 @@ class Database:
                 )
             else:
                 # Insert default row if not exists
-                new_enabled = enabled if enabled is not None else False
+                new_enabled = enabled if enabled is not None else True
                 new_timeout = timeout if timeout is not None else 7200
                 new_base_url = base_url if base_url is not None else None
 
@@ -2749,3 +3110,118 @@ class Database:
             await db.commit()
 
         return await self.get_token_refresh_config()
+
+    async def get_webhook_config(self) -> WebhookConfig:
+        """Get WeCom Webhook configuration"""
+        async with self._connect() as db:
+            db.row_factory = aiosqlite.Row
+            cursor = await db.execute("SELECT * FROM webhook_config WHERE id = 1")
+            row = await cursor.fetchone()
+            if row:
+                data = dict(row)
+                return WebhookConfig(
+                    id=data.get("id", 1),
+                    enabled=bool(data.get("enabled", 0)),
+                    wecom_webhook_url=data.get("wecom_webhook_url") or "",
+                    msg_type=data.get("msg_type") or "text",
+                    notify_on_expired=bool(data.get("notify_on_expired", 1)),
+                    daily_report_enabled=bool(data.get("daily_report_enabled", 0)),
+                    daily_report_time=data.get("daily_report_time") or "22:00",
+                    created_at=data.get("created_at"),
+                    updated_at=data.get("updated_at"),
+                )
+            return WebhookConfig()
+
+    async def update_webhook_config(
+        self,
+        enabled: Optional[bool] = None,
+        wecom_webhook_url: Optional[str] = None,
+        msg_type: Optional[str] = None,
+        notify_on_expired: Optional[bool] = None,
+        daily_report_enabled: Optional[bool] = None,
+        daily_report_time: Optional[str] = None,
+    ) -> WebhookConfig:
+        """Update WeCom Webhook configuration"""
+        async with self._connect(write=True) as db:
+            db.row_factory = aiosqlite.Row
+            cursor = await db.execute("SELECT * FROM webhook_config WHERE id = 1")
+            row = await cursor.fetchone()
+            current = dict(row) if row else {}
+
+            new_enabled = enabled if enabled is not None else bool(current.get("enabled", False))
+            new_url = (wecom_webhook_url if wecom_webhook_url is not None else current.get("wecom_webhook_url", "")).strip()
+            new_msg_type = (msg_type if msg_type is not None else current.get("msg_type", "text")).strip().lower()
+            if new_msg_type not in ("markdown", "text"):
+                new_msg_type = "text"
+            new_notify_expired = notify_on_expired if notify_on_expired is not None else bool(current.get("notify_on_expired", True))
+            new_daily_report = daily_report_enabled if daily_report_enabled is not None else bool(current.get("daily_report_enabled", False))
+            new_daily_time = (daily_report_time if daily_report_time is not None else current.get("daily_report_time", "22:00")).strip()
+            if not new_daily_time:
+                new_daily_time = "22:00"
+
+            if row:
+                await db.execute("""
+                    UPDATE webhook_config
+                    SET enabled = ?, wecom_webhook_url = ?, msg_type = ?, notify_on_expired = ?,
+                        daily_report_enabled = ?, daily_report_time = ?, updated_at = CURRENT_TIMESTAMP
+                    WHERE id = 1
+                """, (int(new_enabled), new_url, new_msg_type, int(new_notify_expired), int(new_daily_report), new_daily_time))
+            else:
+                await db.execute("""
+                    INSERT INTO webhook_config (id, enabled, wecom_webhook_url, msg_type, notify_on_expired, daily_report_enabled, daily_report_time)
+                    VALUES (1, ?, ?, ?, ?, ?, ?)
+                """, (int(new_enabled), new_url, new_msg_type, int(new_notify_expired), int(new_daily_report), new_daily_time))
+            await db.commit()
+
+        return await self.get_webhook_config()
+
+    async def get_today_summary_stats(self) -> Dict[str, Any]:
+        """Get today's generation summary and account breakdown statistics"""
+        async with self._connect() as db:
+            db.row_factory = aiosqlite.Row
+
+            cursor = await db.execute("""
+                SELECT
+                    count(*) as total_calls,
+                    coalesce(sum(case when status_code = 200 then 1 else 0 end), 0) as success_calls,
+                    coalesce(sum(case when status_code != 200 and status_code != 102 then 1 else 0 end), 0) as failed_calls,
+                    coalesce(sum(case when operation = 'generate_image' or operation = '图片兜底' then 1 else 0 end), 0) as image_calls,
+                    coalesce(sum(case when operation = 'generate_video' or operation = '视频兜底' then 1 else 0 end), 0) as video_calls,
+                    coalesce(round(avg(case when status_code = 200 and duration > 0 then duration end), 1), 0) as avg_duration
+                FROM request_logs
+                WHERE date(created_at, 'localtime') = date('now', 'localtime')
+            """)
+            summary_row = await cursor.fetchone()
+            summary = dict(summary_row) if summary_row else {}
+
+            token_cursor = await db.execute("""
+                SELECT
+                    count(*) as total_tokens,
+                    coalesce(sum(case when is_active = 1 then 1 else 0 end), 0) as active_tokens,
+                    coalesce(sum(case when is_active = 0 then 1 else 0 end), 0) as disabled_tokens,
+                    coalesce(sum(credits), 0) as total_credits,
+                    coalesce(sum(case when is_active = 1 then credits else 0 end), 0) as active_credits
+                FROM tokens
+            """)
+            token_row = await token_cursor.fetchone()
+            token_stats = dict(token_row) if token_row else {}
+
+            total_c = summary.get("total_calls", 0)
+            succ_c = summary.get("success_calls", 0)
+            succ_rate = round(succ_c / total_c * 100, 1) if total_c > 0 else 100.0
+
+            return {
+                "date": date.today().isoformat(),
+                "total_calls": total_c,
+                "success_calls": succ_c,
+                "failed_calls": summary.get("failed_calls", 0),
+                "success_rate": succ_rate,
+                "image_calls": summary.get("image_calls", 0),
+                "video_calls": summary.get("video_calls", 0),
+                "avg_duration": summary.get("avg_duration", 0.0),
+                "total_tokens": token_stats.get("total_tokens", 0),
+                "active_tokens": token_stats.get("active_tokens", 0),
+                "disabled_tokens": token_stats.get("disabled_tokens", 0),
+                "total_credits": token_stats.get("total_credits", 0),
+                "active_credits": token_stats.get("active_credits", 0),
+            }

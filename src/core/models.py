@@ -104,8 +104,13 @@ class Task(BaseModel):
     result_urls: Optional[List[str]] = None
     error_message: Optional[str] = None
     scene_id: Optional[str] = None  # Flow API的sceneId
+    project_id: Optional[str] = None
+    media_name: Optional[str] = None
+    request_log_id: Optional[int] = None
     created_at: Optional[datetime] = None
     completed_at: Optional[datetime] = None
+
+    model_config = ConfigDict(extra="allow")
 
 
 class RequestLog(BaseModel):
@@ -145,12 +150,16 @@ class ProxyConfig(BaseModel):
 
 
 class GenerationConfig(BaseModel):
-    """Generation timeout configuration"""
+    """Generation timeout and super-resolution configuration"""
 
     id: int = 1
     image_timeout: int = 300  # seconds
     video_timeout: int = 1500  # seconds
     max_retries: int = 3  # 请求最大重试次数
+    image_fallback_attempts: int = 1
+    video_fallback_attempts: int = 1
+    auto_upscale_enabled: bool = True  # 图片尺寸不足时自动软超分
+    upscale_engine: str = "lanczos3"
 
 
 class CallLogicConfig(BaseModel):
@@ -244,6 +253,31 @@ class TokenRefreshConfig(BaseModel):
     updated_at: Optional[datetime] = None
 
 
+class WebhookConfig(BaseModel):
+    """WeCom Webhook notification configuration"""
+
+    id: int = 1
+    enabled: bool = False
+    wecom_webhook_url: str = ""
+    msg_type: str = "text"  # "text" (纯文本推荐) 或 "markdown"
+    notify_on_expired: bool = True
+    daily_report_enabled: bool = False
+    daily_report_time: str = "22:00"
+    created_at: Optional[datetime] = None
+    updated_at: Optional[datetime] = None
+
+
+class WebhookConfigRequest(BaseModel):
+    """WeCom Webhook configuration update request"""
+
+    enabled: Optional[bool] = None
+    wecom_webhook_url: Optional[str] = None
+    msg_type: Optional[str] = None
+    notify_on_expired: Optional[bool] = None
+    daily_report_enabled: Optional[bool] = None
+    daily_report_time: Optional[str] = None
+
+
 # OpenAI Compatible Request Models
 class ChatMessage(BaseModel):
     """Chat message"""
@@ -262,11 +296,41 @@ class ImageConfig(BaseModel):
     model_config = ConfigDict(extra="allow")
 
 
+class ThinkingConfig(BaseModel):
+    """Gemini thinkingConfig parameters"""
+
+    thinkingLevel: Optional[str] = None  # "LOW", "MEDIUM", "HIGH", "MINIMAL"
+    thinking_level: Optional[str] = None
+
+    model_config = ConfigDict(extra="allow")
+
+
+class VideoConfig(BaseModel):
+    """Gemini videoConfig parameters"""
+
+    durationSeconds: Optional[int] = None  # 3..15
+    duration_seconds: Optional[int] = None
+    duration: Optional[int] = None
+    resolution: Optional[str] = None  # "720p", "360p", "1080p", "4k"
+    aspectRatio: Optional[str] = None
+    aspect_ratio: Optional[str] = None
+
+    model_config = ConfigDict(extra="allow")
+
+
 class GenerationConfigParam(BaseModel):
     """Gemini generationConfig parameters (for model name resolution)"""
 
     responseModalities: Optional[List[str]] = None  # ["IMAGE", "TEXT"]
     imageConfig: Optional[ImageConfig] = None
+    thinkingConfig: Optional[ThinkingConfig] = None
+    videoConfig: Optional[VideoConfig] = None
+    thinkingLevel: Optional[str] = None
+    thinking_level: Optional[str] = None
+    durationSeconds: Optional[int] = None
+    duration_seconds: Optional[int] = None
+    duration: Optional[int] = None
+    resolution: Optional[str] = None
 
     model_config = ConfigDict(extra="allow")
 

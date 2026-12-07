@@ -1,626 +1,856 @@
 <!DOCTYPE html>
-<html lang="zh-CN">
+<html lang="zh-CN" class="h-full">
 <head>
-<meta charset="UTF-8">
-<meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>Flow2API 模型测试</title>
-<style>
-* { margin: 0; padding: 0; box-sizing: border-box; }
-body { font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif; background: #0f1117; color: #e1e1e6; min-height: 100vh; }
-.container { max-width: 1200px; margin: 0 auto; padding: 20px; }
-h1 { text-align: center; margin-bottom: 8px; font-size: 24px; color: #7c8aff; }
-.subtitle { text-align: center; color: #666; margin-bottom: 24px; font-size: 14px; }
-
-.config-bar {
-  display: flex; gap: 12px; margin-bottom: 20px; align-items: center;
-  background: #1a1b26; padding: 12px 16px; border-radius: 10px; border: 1px solid #2a2b3a;
-}
-.config-bar label { font-size: 13px; color: #888; white-space: nowrap; }
-.config-bar input { flex: 1; background: #0f1117; border: 1px solid #2a2b3a; color: #e1e1e6; padding: 8px 12px; border-radius: 6px; font-size: 14px; }
-.config-note { margin-bottom: 20px; font-size: 12px; color: #7f8498; }
-
-.main-layout { display: flex; gap: 20px; }
-.sidebar { width: 280px; flex-shrink: 0; }
-.content { flex: 1; min-width: 0; }
-
-.model-section { margin-bottom: 16px; }
-.section-title {
-  font-size: 13px; font-weight: 600; color: #7c8aff; padding: 8px 12px;
-  background: #1a1b26; border-radius: 8px 8px 0 0; border: 1px solid #2a2b3a; border-bottom: none;
-  cursor: pointer; user-select: none; display: flex; justify-content: space-between; align-items: center;
-}
-.section-title:hover { background: #1e1f2e; }
-.section-title .arrow { transition: transform 0.2s; }
-.section-title.collapsed .arrow { transform: rotate(-90deg); }
-.model-list {
-  background: #1a1b26; border: 1px solid #2a2b3a; border-radius: 0 0 8px 8px;
-  max-height: 300px; overflow-y: auto;
-}
-.model-list.hidden { display: none; }
-.model-item {
-  padding: 8px 12px; font-size: 13px; cursor: pointer; border-bottom: 1px solid #1e1f2e;
-  display: flex; justify-content: space-between; align-items: center;
-}
-.model-item:last-child { border-bottom: none; }
-.model-item:hover { background: #1e1f2e; }
-.model-item.active { background: #2a2b5a; color: #7c8aff; }
-.model-tag {
-  font-size: 10px; padding: 2px 6px; border-radius: 4px; font-weight: 500;
-}
-.tag-image { background: #1a3a2a; color: #4ade80; }
-.tag-video { background: #3a2a1a; color: #fb923c; }
-
-.gen-panel {
-  background: #1a1b26; border: 1px solid #2a2b3a; border-radius: 10px; padding: 20px;
-}
-.gen-panel h3 { font-size: 16px; margin-bottom: 4px; }
-.gen-panel .model-info { font-size: 12px; color: #666; margin-bottom: 16px; }
-
-.form-group { margin-bottom: 14px; }
-.form-group label { display: block; font-size: 13px; color: #888; margin-bottom: 6px; }
-.form-group textarea {
-  width: 100%; background: #0f1117; border: 1px solid #2a2b3a; color: #e1e1e6;
-  padding: 10px 12px; border-radius: 8px; font-size: 14px; resize: vertical; min-height: 80px;
-  font-family: inherit;
-}
-.form-group textarea:focus { outline: none; border-color: #7c8aff; }
-
-.image-upload-area {
-  border: 2px dashed #2a2b3a; border-radius: 8px; padding: 20px; text-align: center;
-  cursor: pointer; transition: border-color 0.2s; position: relative;
-}
-.image-upload-area:hover { border-color: #7c8aff; }
-.image-upload-area.has-images { padding: 10px; }
-.image-upload-hint { color: #555; font-size: 13px; }
-.image-preview-list { display: flex; gap: 8px; flex-wrap: wrap; }
-.image-preview-item {
-  position: relative; width: 80px; height: 80px; border-radius: 6px; overflow: hidden;
-}
-.image-preview-item img { width: 100%; height: 100%; object-fit: cover; }
-.image-preview-item .remove-btn {
-  position: absolute; top: 2px; right: 2px; width: 20px; height: 20px;
-  background: rgba(0,0,0,0.7); color: #fff; border: none; border-radius: 50%;
-  cursor: pointer; font-size: 12px; display: flex; align-items: center; justify-content: center;
-}
-
-.btn-generate {
-  width: 100%; padding: 12px; background: #7c8aff; color: #fff; border: none;
-  border-radius: 8px; font-size: 15px; font-weight: 600; cursor: pointer;
-  transition: background 0.2s;
-}
-.btn-generate:hover { background: #6b79ee; }
-.btn-generate:disabled { background: #3a3b5a; cursor: not-allowed; }
-
-.output-panel {
-  background: #1a1b26; border: 1px solid #2a2b3a; border-radius: 10px; padding: 20px; margin-top: 16px;
-}
-.output-panel h3 { font-size: 15px; margin-bottom: 12px; display: flex; align-items: center; gap: 8px; }
-.status-dot { width: 8px; height: 8px; border-radius: 50%; display: inline-block; }
-.status-idle { background: #555; }
-.status-running { background: #facc15; animation: pulse 1s infinite; }
-.status-done { background: #4ade80; }
-.status-error { background: #f87171; }
-@keyframes pulse { 0%,100% { opacity: 1; } 50% { opacity: 0.4; } }
-
-.output-log {
-  background: #0f1117; border-radius: 8px; padding: 12px; font-size: 13px;
-  line-height: 1.6; max-height: 200px; overflow-y: auto; white-space: pre-wrap;
-  word-break: break-all; color: #aaa;
-}
-.output-result { margin-top: 12px; }
-.output-result img { max-width: 100%; border-radius: 8px; margin-top: 8px; }
-.output-result video { max-width: 100%; border-radius: 8px; margin-top: 8px; }
-
-.model-list::-webkit-scrollbar, .output-log::-webkit-scrollbar { width: 4px; }
-.model-list::-webkit-scrollbar-thumb, .output-log::-webkit-scrollbar-thumb { background: #333; border-radius: 2px; }
-
-@media (max-width: 768px) {
-  .main-layout { flex-direction: column; }
-  .sidebar { width: 100%; }
-  .config-bar { flex-wrap: wrap; }
-}
-</style>
-</head>
-<body>
-<div class="container">
-  <h1>🧪 Flow2API 模型测试</h1>
-  <p class="subtitle">选择模型，输入提示词，测试生成效果</p>
-
-  <div class="config-bar">
-    <label>API Key:</label>
-    <input type="password" id="apiKey" placeholder="输入 API Key">
-    <label>地址:</label>
-    <input type="text" id="baseUrl" placeholder="http://localhost:8000" />
-  </div>
-  <p class="config-note">未填写 API Key 或模型列表加载失败时，会回退到内置候选模型；实际生成前仍需填写有效 API Key。</p>
-
-  <div class="main-layout">
-    <div class="sidebar" id="modelSidebar"></div>
-    <div class="content">
-      <div class="gen-panel">
-        <h3 id="selectedModelName">请选择模型</h3>
-        <div class="model-info" id="selectedModelInfo">从左侧列表选择一个模型开始测试</div>
-
-        <div class="form-group">
-          <label>提示词 (Prompt)</label>
-          <textarea id="promptInput" placeholder="描述你想生成的内容...">一只可爱的橘猫趴在窗台上晒太阳，窗外是樱花盛开的春天</textarea>
-        </div>
-
-        <div class="form-group" id="imageUploadGroup" style="display:none;">
-          <label>上传图片 <span id="imageLimit" style="color:#666;font-size:12px;"></span></label>
-          <div class="image-upload-area" id="imageUploadArea">
-            <div class="image-upload-hint" id="imageHint">点击或拖拽上传图片</div>
-            <div class="image-preview-list" id="imagePreviewList"></div>
-          </div>
-          <input type="file" id="imageFileInput" accept="image/*" multiple style="display:none;">
-        </div>
-
-        <button class="btn-generate" id="btnGenerate" disabled>选择模型后开始生成</button>
-      </div>
-
-      <div class="output-panel">
-        <h3><span class="status-dot status-idle" id="statusDot"></span> <span id="statusText">等待中</span></h3>
-        <div class="output-log" id="outputLog">准备就绪，选择模型并点击生成按钮开始...</div>
-        <div class="output-result" id="outputResult"></div>
-      </div>
-    </div>
-  </div>
-</div>
-
-<script>
-const STATE = { selectedModel: null, modelConfig: null, images: [], generating: false };
-</script>
-<script>
-// Model categories for sidebar
-const MODEL_CATEGORIES = {
-  "Gemini 3.1 Flash 图片": { filter: m => m.startsWith("gemini-3.1-flash-image") },
-  "Nano Banana 2 Lite 图片": { filter: m => m.startsWith("gemini-3.1-flash-lite-image") },
-  "Gemini 3.0 Pro 图片": { filter: m => m.startsWith("gemini-3.0-pro-image") },
-  "Veo 3.1 文生视频 (T2V)": { filter: m => m.startsWith("veo_3_1_t2v") && !m.includes("4k") && !m.includes("1080p") },
-  "Veo 3.1 图生视频 (I2V)": { filter: m => m.startsWith("veo_3_1_i2v") && !m.includes("4k") && !m.includes("1080p") },
-  "Veo 3.1 多图视频 (R2V)": { filter: m => m.startsWith("veo_3_1_r2v") && !m.includes("4k") && !m.includes("1080p") },
-  "视频放大 (Upsample)": { filter: m => !m.includes("image") && (m.includes("4k") || m.includes("1080p")) },
-};
-
-const FALLBACK_MODELS = {
-  "gemini-3.1-flash-image": "Image generation (alias) - aspects: landscape, portrait, square, four-three, three-four; sizes: 2k, 4k",
-  "gemini-3.1-flash-lite-image": "Nano Banana 2 Lite - aspects: landscape, portrait, square, four-three, three-four; sizes: 2k, 4k",
-  "gemini-3.0-pro-image": "Image generation (alias) - aspects: landscape, portrait, square, four-three, three-four; sizes: 2k, 4k",
-  "veo_3_1_t2v_fast": "Video generation (alias) - supports landscape/portrait via generationConfig",
-  "veo_3_1_t2v_fast_4s": "Video generation (alias) - 4s, supports landscape/portrait via generationConfig",
-  "veo_3_1_t2v_fast_landscape_4s": "Video generation - fast 4s landscape",
-  "veo_3_1_t2v_fast_6s": "Video generation (alias) - 6s, supports landscape/portrait via generationConfig",
-  "veo_3_1_t2v_fast_landscape_6s": "Video generation - fast 6s landscape",
-  "veo_3_1_t2v_fast_8s": "Video generation (alias) - 8s, supports landscape/portrait via generationConfig",
-  "veo_3_1_t2v_fast_landscape_8s": "Video generation - fast 8s landscape",
-  "veo_3_1_t2v_fast_ultra": "Video generation (alias) - supports landscape/portrait via generationConfig",
-  "veo_3_1_t2v_fast_ultra_relaxed": "Video generation (alias) - supports landscape/portrait via generationConfig",
-  "veo_3_1_t2v": "Video generation (alias) - supports landscape/portrait via generationConfig",
-  "veo_3_1_t2v_4s": "Video generation (alias) - 4s, supports landscape/portrait via generationConfig",
-  "veo_3_1_t2v_landscape_4s": "Video generation - quality 4s landscape",
-  "veo_3_1_t2v_6s": "Video generation (alias) - 6s, supports landscape/portrait via generationConfig",
-  "veo_3_1_t2v_landscape_6s": "Video generation - quality 6s landscape",
-  "veo_3_1_t2v_8s": "Video generation (alias) - 8s, supports landscape/portrait via generationConfig",
-  "veo_3_1_t2v_landscape_8s": "Video generation - quality 8s landscape",
-  "veo_3_1_t2v_4k": "Video upsample alias - generate then upscale to 4K",
-  "veo_3_1_t2v_landscape_4k": "Video upsample alias - generate landscape then upscale to 4K",
-  "veo_3_1_t2v_1080p": "Video upsample alias - generate then upscale to 1080P",
-  "veo_3_1_t2v_landscape_1080p": "Video upsample alias - generate landscape then upscale to 1080P",
-  "veo_3_1_t2v_4s_4k": "Video upsample alias - generate 4s then upscale to 4K",
-  "veo_3_1_t2v_landscape_4s_4k": "Video upsample alias - generate 4s landscape then upscale to 4K",
-  "veo_3_1_t2v_4s_1080p": "Video upsample alias - generate 4s then upscale to 1080P",
-  "veo_3_1_t2v_landscape_4s_1080p": "Video upsample alias - generate 4s landscape then upscale to 1080P",
-  "veo_3_1_t2v_6s_4k": "Video upsample alias - generate 6s then upscale to 4K",
-  "veo_3_1_t2v_landscape_6s_4k": "Video upsample alias - generate 6s landscape then upscale to 4K",
-  "veo_3_1_t2v_6s_1080p": "Video upsample alias - generate 6s then upscale to 1080P",
-  "veo_3_1_t2v_landscape_6s_1080p": "Video upsample alias - generate 6s landscape then upscale to 1080P",
-  "veo_3_1_t2v_8s_4k": "Video upsample alias - generate 8s then upscale to 4K",
-  "veo_3_1_t2v_landscape_8s_4k": "Video upsample alias - generate 8s landscape then upscale to 4K",
-  "veo_3_1_t2v_8s_1080p": "Video upsample alias - generate 8s then upscale to 1080P",
-  "veo_3_1_t2v_landscape_8s_1080p": "Video upsample alias - generate 8s landscape then upscale to 1080P",
-  "veo_3_1_t2v_lite_8s": "Video generation (alias) - lite 8s, supports landscape/portrait via generationConfig",
-  "veo_3_1_i2v_s_fast_fl": "Video generation (alias) - supports landscape/portrait via generationConfig",
-  "veo_3_1_i2v_s_fast_4s_fl": "Video generation (alias) - 4s, supports landscape/portrait via generationConfig",
-  "veo_3_1_i2v_s_fast_landscape_4s_fl": "Video generation - fast 4s landscape",
-  "veo_3_1_i2v_s_fast_6s_fl": "Video generation (alias) - 6s, supports landscape/portrait via generationConfig",
-  "veo_3_1_i2v_s_fast_landscape_6s_fl": "Video generation - fast 6s landscape",
-  "veo_3_1_i2v_s_fast_8s_fl": "Video generation (alias) - 8s, supports landscape/portrait via generationConfig",
-  "veo_3_1_i2v_s_fast_landscape_8s_fl": "Video generation - fast 8s landscape",
-  "veo_3_1_i2v_s_fast_ultra_fl": "Video generation (alias) - supports landscape/portrait via generationConfig",
-  "veo_3_1_i2v_s_fast_ultra_relaxed": "Video generation (alias) - supports landscape/portrait via generationConfig",
-  "veo_3_1_i2v_s": "Video generation (alias) - supports landscape/portrait via generationConfig",
-  "veo_3_1_i2v_s_4s": "Video generation (alias) - 4s, supports landscape/portrait via generationConfig",
-  "veo_3_1_i2v_s_landscape_4s": "Video generation - quality 4s landscape",
-  "veo_3_1_i2v_s_6s": "Video generation (alias) - 6s, supports landscape/portrait via generationConfig",
-  "veo_3_1_i2v_s_landscape_6s": "Video generation - quality 6s landscape",
-  "veo_3_1_i2v_s_8s": "Video generation (alias) - 8s, supports landscape/portrait via generationConfig",
-  "veo_3_1_i2v_s_landscape_8s": "Video generation - quality 8s landscape",
-  "veo_3_1_i2v_s_4k": "Video upsample alias - generate then upscale to 4K",
-  "veo_3_1_i2v_s_landscape_4k": "Video upsample alias - generate landscape then upscale to 4K",
-  "veo_3_1_i2v_s_1080p": "Video upsample alias - generate then upscale to 1080P",
-  "veo_3_1_i2v_s_landscape_1080p": "Video upsample alias - generate landscape then upscale to 1080P",
-  "veo_3_1_i2v_s_4s_4k": "Video upsample alias - generate 4s then upscale to 4K",
-  "veo_3_1_i2v_s_landscape_4s_4k": "Video upsample alias - generate 4s landscape then upscale to 4K",
-  "veo_3_1_i2v_s_4s_1080p": "Video upsample alias - generate 4s then upscale to 1080P",
-  "veo_3_1_i2v_s_landscape_4s_1080p": "Video upsample alias - generate 4s landscape then upscale to 1080P",
-  "veo_3_1_i2v_s_6s_4k": "Video upsample alias - generate 6s then upscale to 4K",
-  "veo_3_1_i2v_s_landscape_6s_4k": "Video upsample alias - generate 6s landscape then upscale to 4K",
-  "veo_3_1_i2v_s_6s_1080p": "Video upsample alias - generate 6s then upscale to 1080P",
-  "veo_3_1_i2v_s_landscape_6s_1080p": "Video upsample alias - generate 6s landscape then upscale to 1080P",
-  "veo_3_1_i2v_s_8s_4k": "Video upsample alias - generate 8s then upscale to 4K",
-  "veo_3_1_i2v_s_landscape_8s_4k": "Video upsample alias - generate 8s landscape then upscale to 4K",
-  "veo_3_1_i2v_s_8s_1080p": "Video upsample alias - generate 8s then upscale to 1080P",
-  "veo_3_1_i2v_s_landscape_8s_1080p": "Video upsample alias - generate 8s landscape then upscale to 1080P",
-  "veo_3_1_i2v_lite_8s": "Video generation (alias) - lite 8s, supports landscape/portrait via generationConfig",
-  "veo_3_1_interpolation_lite_8s": "Video generation (alias) - interpolation lite 8s, supports landscape/portrait via generationConfig",
-  "veo_3_1_r2v_fast": "Video generation (alias) - supports landscape/portrait via generationConfig",
-  "veo_3_1_r2v_fast_landscape": "Video generation - R2V fast landscape",
-  "veo_3_1_r2v_fast_8s": "Video generation (alias) - R2V fast 8s, supports landscape/portrait via generationConfig",
-  "veo_3_1_r2v_fast_landscape_8s": "Video generation - R2V fast 8s landscape",
-  "veo_3_1_r2v_fast_ultra": "Video generation (alias) - supports landscape/portrait via generationConfig",
-  "veo_3_1_r2v_fast_landscape_ultra": "Video generation - R2V fast ultra landscape",
-  "veo_3_1_r2v_fast_ultra_8s": "Video generation (alias) - R2V fast ultra 8s, supports landscape/portrait via generationConfig",
-  "veo_3_1_r2v_fast_landscape_ultra_8s": "Video generation - R2V fast ultra 8s landscape",
-  "veo_3_1_r2v_fast_ultra_relaxed": "Video generation (alias) - supports landscape/portrait via generationConfig",
-  "veo_3_1_r2v_fast_landscape_ultra_relaxed": "Video generation - R2V fast ultra relaxed landscape",
-  "veo_3_1_r2v_fast_ultra_relaxed_8s": "Video generation (alias) - R2V fast ultra relaxed 8s, supports landscape/portrait via generationConfig",
-  "veo_3_1_r2v_fast_landscape_ultra_relaxed_8s": "Video generation - R2V fast ultra relaxed 8s landscape",
-  "veo_3_1_r2v_fast_landscape_ultra_4k": "Video upsample alias - generate R2V landscape then upscale to 4K",
-  "veo_3_1_r2v_fast_landscape_ultra_1080p": "Video upsample alias - generate R2V landscape then upscale to 1080P",
-};
-
-let ALL_MODELS = {};
-
-function applyFallbackModels(reason) {
-  console.warn("使用内置候选模型列表:", reason);
-  ALL_MODELS = { ...FALLBACK_MODELS };
-  renderSidebar();
-}
-
-async function loadModels() {
-  const baseUrl = (document.getElementById("baseUrl").value || "").trim();
-  const apiKey = (document.getElementById("apiKey").value || "").trim();
-  if (!baseUrl || !apiKey) {
-    applyFallbackModels("missing_base_url_or_api_key");
-    return;
-  }
-  try {
-    const resp = await fetch(`${baseUrl}/v1/models`, {
-      headers: { "Authorization": `Bearer ${apiKey}` }
-    });
-    if (!resp.ok) {
-      throw new Error(`HTTP ${resp.status}`);
-    }
-    const data = await resp.json();
-    const items = Array.isArray(data.data) ? data.data : [];
-    if (!items.length) {
-      applyFallbackModels("empty_model_catalog");
-      return;
-    }
-    ALL_MODELS = {};
-    items.forEach(m => { ALL_MODELS[m.id] = m.description; });
-    renderSidebar();
-  } catch (e) {
-    console.error("加载模型失败:", e);
-    applyFallbackModels(e.message || "load_failed");
-  }
-}
-
-function renderSidebarFallback() {
-  applyFallbackModels("legacy_fallback");
-}
-
-function getModelType(modelId) {
-  if (modelId.includes("image")) return "image";
-  return "video";
-}
-
-function getModelMeta(modelId) {
-  // Determine supports_images, min/max from model name patterns
-  const isI2V = modelId.includes("i2v");
-  const isR2V = modelId.includes("r2v");
-  const isT2V = modelId.includes("t2v");
-  const isImage = getModelType(modelId) === "image";
-
-  if (isImage) return { type: "image", supportsImages: true, minImages: 0, maxImages: 5 };
-  if (isI2V) return { type: "video", supportsImages: true, minImages: 1, maxImages: 2 };
-  if (isR2V) return { type: "video", supportsImages: true, minImages: 0, maxImages: 3 };
-  return { type: "video", supportsImages: false, minImages: 0, maxImages: 0 };
-}
-
-function renderSidebar() {
-  const sidebar = document.getElementById("modelSidebar");
-  sidebar.innerHTML = "";
-
-  const modelIds = Object.keys(ALL_MODELS).sort();
-  if (modelIds.length === 0) {
-    sidebar.innerHTML = '<div class="model-section"><div class="model-list" style="border-radius:8px;"><div class="model-item" style="cursor:default;color:#888;">未获取到可用模型，请检查 API Key 或稍后重试</div></div></div>';
-    return;
-  }
-
-  for (const [catName, catDef] of Object.entries(MODEL_CATEGORIES)) {
-    const models = modelIds.filter(catDef.filter);
-    if (models.length === 0) continue;
-
-    const section = document.createElement("div");
-    section.className = "model-section";
-
-    const title = document.createElement("div");
-    title.className = "section-title";
-    title.innerHTML = `<span>${catName} (${models.length})</span><span class="arrow">▼</span>`;
-
-    const list = document.createElement("div");
-    list.className = "model-list";
-
-    models.forEach(modelId => {
-      const item = document.createElement("div");
-      item.className = "model-item";
-      item.dataset.model = modelId;
-
-      const type = getModelType(modelId);
-      const shortName = modelId.replace("gemini-3.1-flash-image-", "").replace("gemini-3.1-flash-lite-image-", "").replace("gemini-3.0-pro-image-", "");
-      item.innerHTML = `<span>${shortName}</span><span class="model-tag ${type === 'image' ? 'tag-image' : 'tag-video'}">${type === 'image' ? '图片' : '视频'}</span>`;
-      item.onclick = () => selectModel(modelId);
-      list.appendChild(item);
-    });
-
-    title.onclick = () => {
-      title.classList.toggle("collapsed");
-      list.classList.toggle("hidden");
-    };
-
-    section.appendChild(title);
-    section.appendChild(list);
-    sidebar.appendChild(section);
-  }
-}
-
-function selectModel(modelId) {
-  STATE.selectedModel = modelId;
-  STATE.modelConfig = getModelMeta(modelId);
-  STATE.images = [];
-
-  // Update sidebar active state
-  document.querySelectorAll(".model-item").forEach(el => {
-    el.classList.toggle("active", el.dataset.model === modelId);
-  });
-
-  // Update panel
-  document.getElementById("selectedModelName").textContent = modelId;
-  document.getElementById("selectedModelInfo").textContent = ALL_MODELS[modelId] || "";
-
-  // Show/hide image upload
-  const uploadGroup = document.getElementById("imageUploadGroup");
-  const meta = STATE.modelConfig;
-  if (meta.supportsImages) {
-    uploadGroup.style.display = "block";
-    const limitText = meta.type === "image" ? "可选，用于图生图" : `${meta.minImages}-${meta.maxImages}张`;
-    document.getElementById("imageLimit").textContent = `(${limitText})`;
-  } else {
-    uploadGroup.style.display = "none";
-  }
-
-  // Reset image previews
-  document.getElementById("imagePreviewList").innerHTML = "";
-  document.getElementById("imageHint").style.display = "block";
-
-  // Enable button
-  const btn = document.getElementById("btnGenerate");
-  btn.disabled = false;
-  btn.textContent = meta.type === "image" ? "🎨 生成图片" : "🎬 生成视频";
-}
-
-// Image upload handling
-const uploadArea = document.getElementById("imageUploadArea");
-const fileInput = document.getElementById("imageFileInput");
-
-uploadArea.onclick = (e) => {
-  if (e.target.closest(".remove-btn")) return;
-  fileInput.click();
-};
-
-uploadArea.ondragover = (e) => { e.preventDefault(); uploadArea.style.borderColor = "#7c8aff"; };
-uploadArea.ondragleave = () => { uploadArea.style.borderColor = "#2a2b3a"; };
-uploadArea.ondrop = (e) => {
-  e.preventDefault();
-  uploadArea.style.borderColor = "#2a2b3a";
-  handleFiles(e.dataTransfer.files);
-};
-
-fileInput.onchange = () => { handleFiles(fileInput.files); fileInput.value = ""; };
-
-function handleFiles(files) {
-  const maxImages = STATE.modelConfig ? STATE.modelConfig.maxImages : 5;
-  for (const file of files) {
-    if (STATE.images.length >= maxImages) break;
-    if (!file.type.startsWith("image/")) continue;
-
-    const reader = new FileReader();
-    reader.onload = (e) => {
-      STATE.images.push(e.target.result);
-      renderImagePreviews();
-    };
-    reader.readAsDataURL(file);
-  }
-}
-
-function renderImagePreviews() {
-  const list = document.getElementById("imagePreviewList");
-  const hint = document.getElementById("imageHint");
-  list.innerHTML = "";
-  hint.style.display = STATE.images.length ? "none" : "block";
-
-  STATE.images.forEach((dataUrl, idx) => {
-    const item = document.createElement("div");
-    item.className = "image-preview-item";
-    item.innerHTML = `<img src="${dataUrl}" alt="preview"><button class="remove-btn" onclick="removeImage(${idx})">×</button>`;
-    list.appendChild(item);
-  });
-}
-
-function removeImage(idx) {
-  STATE.images.splice(idx, 1);
-  renderImagePreviews();
-}
-
-// Generation
-document.getElementById("btnGenerate").onclick = generate;
-
-async function generate() {
-  if (!STATE.selectedModel || STATE.generating) return;
-
-  const baseUrl = (document.getElementById("baseUrl").value || "").trim();
-  const apiKey = (document.getElementById("apiKey").value || "").trim();
-  const prompt = document.getElementById("promptInput").value.trim();
-  if (!prompt) { alert("请输入提示词"); return; }
-  if (!apiKey) { alert("请输入 API Key"); return; }
-  if (!baseUrl) { alert("请输入服务地址"); return; }
-
-  STATE.generating = true;
-  const btn = document.getElementById("btnGenerate");
-  btn.disabled = true;
-  btn.textContent = "⏳ 生成中...";
-
-  const dot = document.getElementById("statusDot");
-  dot.className = "status-dot status-running";
-  document.getElementById("statusText").textContent = "生成中...";
-  document.getElementById("outputLog").textContent = "";
-  document.getElementById("outputResult").innerHTML = "";
-
-  const log = document.getElementById("outputLog");
-  const appendLog = (text) => { log.textContent += text; log.scrollTop = log.scrollHeight; };
-
-  // Build messages
-  const content = [];
-  content.push({ type: "text", text: prompt });
-  STATE.images.forEach(dataUrl => {
-    content.push({ type: "image_url", image_url: { url: dataUrl } });
-  });
-
-  const messages = [{ role: "user", content: content.length === 1 ? prompt : content }];
-
-  const body = { model: STATE.selectedModel, messages, stream: true };
-
-  const startTime = Date.now();
-  appendLog(`[${new Date().toLocaleTimeString()}] 模型: ${STATE.selectedModel}\n`);
-  appendLog(`[${new Date().toLocaleTimeString()}] 提示词: ${prompt.substring(0, 100)}${prompt.length > 100 ? '...' : ''}\n`);
-  appendLog(`[${new Date().toLocaleTimeString()}] 开始请求...\n`);
-
-  try {
-    const resp = await fetch(`${baseUrl}/v1/chat/completions`, {
-      method: "POST",
-      headers: { "Authorization": `Bearer ${apiKey}`, "Content-Type": "application/json" },
-      body: JSON.stringify(body),
-    });
-
-    if (!resp.ok) {
-      const errText = await resp.text();
-      throw new Error(`HTTP ${resp.status}: ${errText}`);
-    }
-
-    const reader = resp.body.getReader();
-    const decoder = new TextDecoder();
-    let fullContent = "";
-    let buffer = "";
-
-    while (true) {
-      const { done, value } = await reader.read();
-      if (done) break;
-
-      buffer += decoder.decode(value, { stream: true });
-      const lines = buffer.split("\n");
-      buffer = lines.pop() || "";
-
-      for (const line of lines) {
-        if (!line.startsWith("data: ")) continue;
-        const data = line.slice(6).trim();
-        if (data === "[DONE]") continue;
-
-        try {
-          const parsed = JSON.parse(data);
-          if (parsed.error) {
-            appendLog(`\n❌ 错误: ${JSON.stringify(parsed.error)}\n`);
-            continue;
-          }
-          const choices = parsed.choices || [];
-          if (choices.length > 0) {
-            const delta = choices[0].delta || {};
-            const content = delta.reasoning_content || delta.content || "";
-            if (content) {
-              fullContent += content;
-              appendLog(content);
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
+    <title>测试工作台 - Flow2API</title>
+    <!-- 纯净矢量 Favicon: 白底黑色 F 字符，极简大气 -->
+    <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='6' fill='%23ffffff' stroke='%23cbd5e1' stroke-width='1.5'/%3E%3Ctext x='16' y='24' font-family='-apple-system, BlinkMacSystemFont, Roboto, sans-serif' font-size='22' font-weight='800' fill='%230f172a' text-anchor='middle'%3EF%3C/text%3E%3C/svg%3E">
+        <!-- 主题防闪烁初始化：自动跟随设备颜色模式或读取用户偏好 -->
+    <script>
+        (function() {
+            const pref = localStorage.getItem('flow2api_theme') || 'system';
+            const isDark = pref === 'dark' || (pref === 'system' && window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches);
+            if (isDark) {
+                document.documentElement.classList.add('dark');
+            } else {
+                document.documentElement.classList.remove('dark');
             }
-          }
-        } catch (e) {
-          // skip unparseable chunks
+        })();
+    </script>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <script>
+        tailwind.config = {
+            darkMode: 'class',
+            theme: {
+                extend: {
+                    colors: {
+                        border: "hsl(0 0% 89.8%)",
+                        input: "hsl(0 0% 89.8%)",
+                        background: "#ffffff",
+                        foreground: "hsl(0 0% 3.9%)",
+                        muted: { DEFAULT: "hsl(0 0% 96.1%)", foreground: "hsl(0 0% 45.1%)" },
+                        card: { DEFAULT: "#ffffff", foreground: "hsl(0 0% 3.9%)" }
+                    }
+                }
+            }
         }
-      }
-    }
+    </script>
+    <style>
+        body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif; -webkit-tap-highlight-color: transparent; }
+        .custom-scrollbar::-webkit-scrollbar { width: 5px; height: 5px; }
+        .custom-scrollbar::-webkit-scrollbar-thumb { background: #e2e8f0; border-radius: 9999px; }
+        .custom-scrollbar::-webkit-scrollbar-track { background: transparent; }
+        .chat-bubble-enter { animation: bubbleIn 0.2s cubic-bezier(0.16, 1, 0.3, 1) forwards; }
+        @keyframes bubbleIn { from { opacity: 0; transform: translateY(6px); } to { opacity: 1; transform: translateY(0); } }
+        @keyframes slide-up { from { transform: translateY(100%); opacity: 0; } to { transform: translateY(0); opacity: 1; } }
+        .animate-slide-up { animation: slide-up .25s ease-out; }
+        html.dark {
+            color-scheme: dark;
+        }
+        html.dark body {
+            background-color: #09090b;
+            color: #f4f4f5;
+        }
+        html.dark input, html.dark textarea, html.dark select {
+            color-scheme: dark;
+        }
+        html.dark .text-slate-900,
+        html.dark .text-slate-800 {
+            color: #ffffff !important;
+        }
+        html.dark .text-slate-700 {
+            color: #e4e4e7 !important;
+        }
+        html.dark .text-slate-600 {
+            color: #d4d4d8 !important;
+        }
+        html.dark .text-slate-500 {
+            color: #a1a1aa !important;
+        }
+        html.dark .bg-slate-50 {
+            background-color: #18181b !important;
+        }
+        html.dark .bg-slate-100 {
+            background-color: #27272a !important;
+        }
+        html.dark .border-slate-100,
+        html.dark .border-slate-200 {
+            border-color: #27272a !important;
+        }
 
-    const elapsed = ((Date.now() - startTime) / 1000).toFixed(1);
-    appendLog(`\n\n[${new Date().toLocaleTimeString()}] 完成，耗时 ${elapsed}s\n`);
+    </style>
+</head>
+<body class="h-screen bg-[#fafafa] dark:bg-[#09090b] text-slate-900 dark:text-zinc-100 antialiased flex overflow-hidden">
 
-    // Render result
-    renderResult(fullContent);
-    dot.className = "status-dot status-done";
-    document.getElementById("statusText").textContent = `完成 (${elapsed}s)`;
+    <!-- ==================== 移动端侧边栏遮罩 (Backdrop) ==================== -->
+    <div id="mobile-sidebar-backdrop" onclick="toggleSidebar(false)" class="fixed inset-0 bg-slate-900/40 backdrop-blur-sm z-40 hidden md:hidden transition-opacity duration-200"></div>
 
-  } catch (e) {
-    appendLog(`\n❌ 请求失败: ${e.message}\n`);
-    dot.className = "status-dot status-error";
-    document.getElementById("statusText").textContent = "失败";
-  } finally {
-    STATE.generating = false;
-    btn.disabled = false;
-    const meta = STATE.modelConfig;
-    btn.textContent = meta && meta.type === "image" ? "🎨 生成图片" : "🎬 生成视频";
-  }
-}
+    <!-- ==================== 侧边栏：历史任务与控制台导航 (桌面端常驻260px，移动端抽屉) ==================== -->
+    <aside id="main-sidebar" class="fixed inset-y-0 left-0 z-50 w-72 md:w-64 bg-white dark:bg-[#121214] border-r border-slate-200/80 dark:border-[#27272a] flex flex-col justify-between shrink-0 select-none shadow-xl md:shadow-none -translate-x-full md:translate-x-0 md:static transition-transform duration-200 ease-in-out">
+        <div class="flex-1 flex flex-col min-h-0">
+            <!-- 品牌栏 (白底黑字 F 徽标 + Flow2API + 返回后台) -->
+            <div class="h-14 flex items-center justify-between px-4 border-b border-slate-100 shrink-0">
+                <a href="/manage" class="flex items-center gap-2.5 group" title="返回管理控制台">
+                    <div class="w-7 h-7 rounded-lg bg-white border border-slate-300 shadow-sm flex items-center justify-center font-extrabold text-sm text-slate-900 font-mono shrink-0 group-hover:border-slate-500 transition-colors">
+                        F
+                    </div>
+                    <div>
+                        <span class="font-bold text-sm tracking-tight text-slate-900 block leading-none">Flow2API</span>
+                        <span class="text-[10px] text-slate-400 leading-none mt-0.5 block">测试工作台</span>
+                    </div>
+                </a>
 
-function renderResult(content) {
-  const resultDiv = document.getElementById("outputResult");
-  resultDiv.innerHTML = "";
+                <div class="flex items-center gap-1">
+                    <a href="/manage" class="px-2 py-1 text-xs text-slate-500 hover:text-slate-900 rounded hover:bg-slate-100 transition-colors">
+                        后台
+                    </a>
+                    <!-- 移动端关闭侧栏按钮 -->
+                    <button onclick="toggleSidebar(false)" class="md:hidden p-1.5 text-slate-400 hover:text-slate-600 rounded-lg focus:outline-none">
+                        <svg class="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M6 18L18 6M6 6l12 12"/></svg>
+                    </button>
+                </div>
+            </div>
 
-  // Extract markdown images
-  const imgRegex = /!\[.*?\]\((.*?)\)/g;
-  let match;
-  while ((match = imgRegex.exec(content)) !== null) {
-    const img = document.createElement("img");
-    img.src = match[1];
-    img.alt = "生成结果";
-    img.loading = "lazy";
-    resultDiv.appendChild(img);
-  }
+            <!-- 新建任务按钮 -->
+            <div class="p-3 border-b border-slate-100 shrink-0">
+                <button onclick="newChatSession()" class="w-full flex items-center justify-center gap-2 px-3 py-2 text-xs font-semibold rounded-xl bg-slate-900 text-white hover:bg-slate-800 transition-colors shadow-sm">
+                    <svg class="w-3.5 h-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2.5"><path stroke-linecap="round" stroke-linejoin="round" d="M12 4v16m8-8H4"/></svg>
+                    <span>新建生图 / 视频任务</span>
+                </button>
+            </div>
 
-  // Extract video tags
-  const videoRegex = /<video[^>]+src=['"]([^'"]+)['"]/gi;
-  while ((match = videoRegex.exec(content)) !== null) {
-    const video = document.createElement("video");
-    video.src = match[1];
-    video.controls = true;
-    video.autoplay = true;
-    video.loop = true;
-    resultDiv.appendChild(video);
-  }
+            <!-- 历史任务列表 -->
+            <div class="flex-1 overflow-y-auto p-2 space-y-1.5 custom-scrollbar" id="chatSessionList">
+                <!-- 动态填充 -->
+            </div>
+        </div>
 
-  // If no media found, show raw text
-  if (resultDiv.children.length === 0 && content.trim()) {
-    const pre = document.createElement("pre");
-    pre.style.cssText = "color:#aaa;font-size:13px;white-space:pre-wrap;word-break:break-all;";
-    pre.textContent = content;
-    resultDiv.appendChild(pre);
-  }
-}
+        <!-- 侧栏底部：快速清空与系统状态 -->
+        <div class="p-3 border-t border-slate-100 flex items-center justify-between text-xs text-slate-500 shrink-0">
+            <span class="inline-flex items-center gap-1.5 text-[11px] text-emerald-600 font-medium">
+                <span class="w-1.5 h-1.5 rounded-full bg-emerald-500"></span>
+                <span>服务就绪</span>
+            </span>
+            <button onclick="clearAllChatSessions()" class="text-[11px] text-slate-400 hover:text-red-500 transition-colors px-1 py-0.5">
+                清空历史
+            </button>
+        </div>
+    </aside>
 
-// Auto-detect base URL
-(function() {
-  const baseUrlInput = document.getElementById("baseUrl");
-  const apiKeyInput = document.getElementById("apiKey");
-  baseUrlInput.value = window.location.origin;
-  baseUrlInput.addEventListener("change", loadModels);
-  apiKeyInput.addEventListener("change", loadModels);
-  loadModels();
-})();
-</script>
+    <!-- ==================== 右侧主工作区 (Header + 聊天瀑布 + 底部输入框) ==================== -->
+    <div class="flex-1 flex flex-col min-w-0 h-screen overflow-hidden bg-[#fafafa] dark:bg-[#09090b]">
+
+        <!-- 顶部状态栏 Header (移动端汉堡按钮 + 任务标题 + 操作) -->
+        <header class="h-14 bg-white dark:bg-[#121214] border-b border-slate-200/80 dark:border-[#27272a] px-4 sm:px-6 flex items-center justify-between shrink-0 z-30 shadow-sm/30">
+            <div class="flex items-center gap-3 min-w-0">
+                <!-- 移动端汉堡按钮 (唤出侧边栏) -->
+                <button onclick="toggleSidebar(true)" class="md:hidden p-1.5 -ml-1 text-slate-700 hover:bg-slate-100 rounded-lg focus:outline-none shrink-0" aria-label="打开侧边栏菜单">
+                    <svg class="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 6h16M4 12h16M4 18h16"/></svg>
+                </button>
+                <div class="flex items-center gap-2 min-w-0">
+                    <span class="font-bold text-sm text-slate-900 truncate" id="currentChatTitle">新画图任务</span>
+                    <span id="currentChatBadge" class="hidden sm:inline-block text-[10px] px-1.5 py-0.2 rounded bg-slate-100 text-slate-600 font-medium shrink-0">Nano Banana 2.1</span>
+                </div>
+            </div>
+
+            <!-- 右侧操作项 -->
+            <div class="flex items-center gap-2 sm:gap-3 shrink-0">
+                <button onclick="newChatSession()" class="md:hidden inline-flex items-center gap-1 px-2.5 py-1 text-xs font-semibold rounded-lg bg-slate-900 text-white hover:bg-slate-800 transition-colors shadow-sm">
+                    <span>+ 新建</span>
+                </button>
+                <button onclick="clearCurrentChatMessages()" class="text-xs text-slate-400 hover:text-slate-600 transition-colors px-1.5 py-1">
+                    清空对话
+                </button>
+                <span class="hidden sm:inline text-slate-200">|</span>
+                                <!-- 外观主题切换器 (自动跟随系统 / 浅色 / 深色) -->
+                <button onclick="ThemeManager.cycle()" id="theme-toggle-btn" class="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border border-slate-200 dark:border-zinc-700 text-xs font-medium text-slate-600 dark:text-zinc-300 hover:bg-slate-50 dark:hover:bg-zinc-800 transition-colors" title="切换外观主题 (自动跟随系统 / 浅色 / 深色)">
+                    <span id="theme-toggle-icon" class="flex items-center"></span>
+                    <span id="theme-toggle-text" class="hidden sm:inline">跟随系统</span>
+                </button>
+                <span class="hidden sm:inline text-slate-200 dark:text-zinc-700">|</span>
+                <!-- 插件操作按钮组 (打开插件 + 复制地址) -->
+                <div class="hidden sm:inline-flex items-center rounded-lg border border-blue-200 dark:border-blue-900 bg-blue-50/50 dark:bg-blue-950/30 p-0.5 text-xs font-medium">
+                    <a href="https://chromewebstore.google.com/detail/editthiscookie-v3/ojfebgpkimhlhcblbalbfjblapadhbol?hl=zh-CN&utm_source=ext_sidebar" target="_blank" class="inline-flex items-center gap-1 px-2 py-0.5 rounded text-blue-600 dark:text-blue-400 hover:bg-blue-100/60 dark:hover:bg-blue-900/50 transition-colors" title="在 Chrome 商店打开 EditThisCookie 扩展页面">
+                        <svg class="w-3.5 h-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                            <path d="M12 2a10 10 0 1 0 10 10 4 4 0 0 1-5-5 4 4 0 0 1-5-5"/>
+                            <path d="M8.5 8.5v.01"/><path d="M16 15.5v.01"/><path d="M12 12v.01"/><path d="M11 17v.01"/><path d="M7 14v.01"/>
+                        </svg>
+                        <span>打开插件</span>
+                    </a>
+                    <span class="w-[1px] h-3.5 bg-blue-200 dark:bg-blue-800 my-auto"></span>
+                    <button type="button" onclick="copyCookiePluginUrl()" class="inline-flex items-center gap-1 px-2 py-0.5 rounded text-blue-600 dark:text-blue-400 hover:bg-blue-100/60 dark:hover:bg-blue-900/50 transition-colors" title="复制 EditThisCookie 扩展商店地址">
+                        <svg class="w-3.5 h-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2">
+                            <rect x="9" y="9" width="13" height="13" rx="2" ry="2"/>
+                            <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/>
+                        </svg>
+                        <span>复制地址</span>
+                    </button>
+                </div>
+                <span class="hidden sm:inline text-slate-200 dark:text-zinc-700">|</span>
+<a href="/manage" class="hidden sm:inline-flex items-center gap-1 text-xs font-medium text-slate-600 hover:text-slate-900 transition-colors">
+                    返回管理控制台
+                </a>
+            </div>
+        </header>
+
+        <!-- 聊天消息瀑布流 (滚动区) -->
+        <main class="flex-1 overflow-y-auto p-3 sm:p-6 space-y-4 custom-scrollbar" id="chatMessagesContainer">
+            <div class="text-center py-20 text-slate-400 text-xs">
+                <p>请在下方输入画面提示词，选择模型并开始生成</p>
+            </div>
+        </main>
+
+        <!-- 底部输入栏 (固定底栏，自适应手机视口) -->
+        <footer class="p-2.5 sm:p-4 bg-white dark:bg-[#121214] border-t border-slate-200/90 dark:border-[#27272a] shrink-0 pb-[max(0.625rem,env(safe-area-inset-bottom))]">
+            <div class="max-w-4xl mx-auto bg-slate-50 dark:bg-[#18181b] rounded-xl border border-slate-200 dark:border-[#27272a] p-2 sm:p-3 focus-within:bg-white dark:focus-within:bg-[#121214] focus-within:border-slate-400 dark:focus-within:border-zinc-500 transition-all shadow-sm">
+                <!-- 垫图预览卡片 -->
+                <div id="chatRefPreview" class="hidden mb-2 flex items-center gap-2 bg-slate-100 dark:bg-zinc-800 p-1.5 rounded-lg">
+                    <img id="chatRefThumb" src="" class="w-8 h-8 rounded object-cover border border-slate-300 dark:border-zinc-700">
+                    <span class="text-xs text-slate-600 dark:text-zinc-300 flex-1 truncate">已挂载参考垫图</span>
+                    <button onclick="removeChatRefImage()" class="text-slate-400 hover:text-red-500 text-xs px-1">✕</button>
+                </div>
+
+                <textarea id="chatPromptInput" rows="2" placeholder="输入你想生成的画面提示词，支持粘贴截图或选择参考图..." class="w-full bg-transparent resize-none focus:outline-none text-xs text-slate-900 dark:text-zinc-100 placeholder-slate-400 dark:placeholder-zinc-500 leading-relaxed"></textarea>
+
+                <!-- 参数配置与发送按钮行 (自适应换行，单手易操作) -->
+                <div class="flex items-center justify-between pt-2 border-t border-slate-200/60 dark:border-zinc-800/80 mt-1 select-none flex-wrap gap-2">
+                    <div class="flex items-center gap-1.5 sm:gap-2 flex-wrap">
+                        <!-- 参考图选择 -->
+                        <label class="cursor-pointer px-2.5 py-1 rounded bg-white dark:bg-zinc-800 border border-slate-200 dark:border-zinc-700 hover:bg-slate-50 dark:hover:bg-zinc-700 text-xs text-slate-700 dark:text-zinc-300 transition-colors inline-flex items-center gap-1 shrink-0">
+                            <svg class="w-3.5 h-3.5 text-slate-500 dark:text-zinc-400" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2"><path stroke-linecap="round" stroke-linejoin="round" d="M12 4v16m8-8H4"/></svg>
+                            <span>参考图</span>
+                            <input type="file" accept="image/*" class="hidden" onchange="handleChatFileInput(event)">
+                        </label>
+
+                        <!-- 指定测试账号选择 -->
+                        <select id="chatSelectToken" class="bg-white dark:bg-zinc-800 border border-slate-200 dark:border-zinc-700 rounded px-2.5 py-1 text-xs font-semibold text-slate-900 dark:text-zinc-100 focus:outline-none cursor-pointer" title="指定要测试的账号（留空为自动负载均衡）">
+                            <option value="">⚡ 自动分配 (负载均衡)</option>
+                        </select>
+
+                        <!-- 模型选择 -->
+                        <select id="chatSelectModel" onchange="onChatModelChange()" class="bg-white dark:bg-zinc-800 border border-slate-200 dark:border-zinc-700 rounded px-2.5 py-1 text-xs font-semibold text-slate-900 dark:text-zinc-100 focus:outline-none cursor-pointer">
+                            <option value="Nano Banana 2.1">🍌 Nano Banana 2.1 (BELUGA)</option>
+                            <option value="Nano Banana 2 Lite">🍌 Nano Banana 2 Lite</option>
+                            <option value="Nano Banana Pro">🍌 Nano Banana Pro</option>
+                            <option value="Omni 1.1 Flash">🎬 Omni 1.1 Flash (视频)</option>
+                        </select>
+
+                        <!-- 画幅比例 -->
+                        <select id="chatSelectAspect" class="bg-white dark:bg-zinc-800 border border-slate-200 dark:border-zinc-700 rounded px-2.5 py-1 text-xs text-slate-700 dark:text-zinc-300 focus:outline-none cursor-pointer">
+                            <option value="9:16">9:16 竖屏</option>
+                            <option value="16:9">16:9 横屏</option>
+                            <option value="1:1">1:1 正方</option>
+                            <option value="4:3">4:3</option>
+                            <option value="3:4">3:4</option>
+                        </select>
+
+                        <!-- 分辨率 (图片模型展示) -->
+                        <div id="chatBoxResolution">
+                            <select id="chatSelectSize" class="bg-white dark:bg-zinc-800 border border-slate-200 dark:border-zinc-700 rounded px-2.5 py-1 text-xs text-slate-700 dark:text-zinc-300 focus:outline-none cursor-pointer">
+                                <option value="2k">2K 原生重塑</option>
+                                <option value="4k">4K 超分 (Lanczos3)</option>
+                                <option value="1k">1K 标清</option>
+                            </select>
+                        </div>
+
+                        <!-- 视频时长 (视频模型展示) -->
+                        <div id="chatBoxDuration" class="hidden">
+                            <select id="chatSelectDuration" class="bg-purple-50 dark:bg-purple-950/60 border border-purple-200 dark:border-purple-800 text-purple-700 dark:text-purple-300 rounded px-2.5 py-1 text-xs font-semibold focus:outline-none cursor-pointer">
+                                <option value="6">时长: 6 秒</option>
+                                <option value="4">时长: 4 秒</option>
+                                <option value="8">时长: 8 秒</option>
+                                <option value="10">时长: 10 秒</option>
+                            </select>
+                        </div>
+
+                        <!-- 生成数量 (1~4张并发) -->
+                        <select id="chatSelectCount" class="bg-white dark:bg-zinc-800 border border-slate-200 dark:border-zinc-700 rounded px-2.5 py-1 text-xs font-semibold text-slate-700 dark:text-zinc-300 focus:outline-none cursor-pointer" title="单次并发生成的图片数量 (1~4张)">
+                            <option value="1">×1 张</option>
+                            <option value="2">×2 张 (并发)</option>
+                            <option value="3">×3 张 (并发)</option>
+                            <option value="4">×4 张 (并发)</option>
+                        </select>
+                    </div>
+
+                    <button onclick="handleChatSend()" id="btnChatSend" class="px-4 py-1.5 rounded-lg bg-slate-900 dark:bg-zinc-100 text-white dark:text-zinc-900 text-xs font-medium hover:bg-slate-800 dark:hover:bg-zinc-200 transition-colors shrink-0 ml-auto shadow-sm">
+                        生成画面
+                    </button>
+                </div>
+            </div>
+        </footer>
+    </div>
+
+    <!-- 媒体大图 / 视频预览 Lightbox -->
+    <div id="media-modal" class="fixed inset-0 z-50 bg-black/85 backdrop-blur-sm hidden flex items-center justify-center p-4" onclick="closeMediaModal()">
+        <div class="relative max-w-5xl max-h-[92vh] flex flex-col items-center" onclick="event.stopPropagation()">
+            <div id="media-modal-body" class="w-full flex items-center justify-center"></div>
+            <div class="mt-3 flex items-center gap-3 text-white text-xs">
+                <a id="media-modal-download" href="" download class="px-3.5 py-1.5 bg-white/20 hover:bg-white/30 rounded-lg transition-colors flex items-center gap-1.5">
+                    <svg class="w-3.5 h-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-4l-4 4m0 0l-4-4m4 4V4"/></svg>
+                    <span>下载原文件</span>
+                </a>
+                <button onclick="closeMediaModal()" class="px-3.5 py-1.5 bg-white/20 hover:bg-white/30 rounded-lg transition-colors">
+                    关闭预览
+                </button>
+            </div>
+        </div>
+    </div>
+
+    <!-- 全局 Toast -->
+    <div id="toast-container" class="fixed bottom-4 right-4 z-50 space-y-2 pointer-events-none"></div>
+
+    <script>
+        const $ = id => document.getElementById(id);
+        const ThemeManager = {
+            KEY: 'flow2api_theme',
+            getPreference() { return localStorage.getItem(this.KEY) || 'system'; },
+            setPreference(theme) {
+                localStorage.setItem(this.KEY, theme);
+                this.apply();
+                this.updateUI();
+                const map = { 'system': '自动跟随系统', 'light': '浅色模式', 'dark': '深色模式' };
+                if (typeof showToast === 'function') showToast(`已切换外观为：${map[theme]}`, 'info', 1500);
+            },
+            isDark() {
+                const pref = this.getPreference();
+                if (pref === 'dark') return true;
+                if (pref === 'light') return false;
+                return window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches;
+            },
+            apply() {
+                if (this.isDark()) document.documentElement.classList.add('dark');
+                else document.documentElement.classList.remove('dark');
+            },
+            cycle() {
+                const current = this.getPreference();
+                const next = current === 'system' ? 'light' : (current === 'light' ? 'dark' : 'system');
+                this.setPreference(next);
+                return next;
+            },
+            init() {
+                this.apply();
+                if (window.matchMedia) {
+                    window.matchMedia('(prefers-color-scheme: dark)').addEventListener('change', () => {
+                        if (this.getPreference() === 'system') {
+                            this.apply();
+                            this.updateUI();
+                        }
+                    });
+                }
+                this.updateUI();
+            },
+            updateUI() {
+                const pref = this.getPreference();
+                const btn = $('theme-toggle-btn');
+                const textEl = $('theme-toggle-text');
+                const iconEl = $('theme-toggle-icon');
+                if (iconEl) {
+                    if (pref === 'system') {
+                        iconEl.innerHTML = `<svg class="w-3.5 h-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2"><path stroke-linecap="round" stroke-linejoin="round" d="M9.75 17L9 20l-1 1h8l-1-1-.75-3M3 13h18M5 17h14a2 2 0 002-2V5a2 2 0 00-2-2H5a2 2 0 00-2 2v10a2 2 0 002 2z"/></svg>`;
+                    } else if (pref === 'dark') {
+                        iconEl.innerHTML = `<svg class="w-3.5 h-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2"><path stroke-linecap="round" stroke-linejoin="round" d="M20.354 15.354A9 9 0 018.646 3.646 9.003 9.003 0 0012 21a9.003 9.003 0 008.354-5.646z"/></svg>`;
+                    } else {
+                        iconEl.innerHTML = `<svg class="w-3.5 h-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2"><path stroke-linecap="round" stroke-linejoin="round" d="M12 3v1m0 16v1m9-9h-1M4 12H3m15.364 6.364l-.707-.707M6.343 6.343l-.707-.707m12.728 0l-.707.707M6.343 17.657l-.707.707M16 12a4 4 0 11-8 0 4 4 0 018 0z"/></svg>`;
+                    }
+                }
+                if (textEl) {
+                    const labels = { 'system': '跟随系统', 'light': '浅色', 'dark': '深色' };
+                    textEl.textContent = labels[pref];
+                }
+                if (btn) {
+                    const titleMap = {
+                        'system': '当前：自动跟随系统（点击切换）',
+                        'light': '当前：浅色模式（点击切换）',
+                        'dark': '当前：深色模式（点击切换）'
+                    };
+                    btn.title = titleMap[pref];
+                }
+            }
+        };
+
+        let chatSessions = [];
+        let activeChatSessionId = 1;
+        let attachedImageBase64 = null;
+        let adminApiKey = '';
+
+        // 侧边栏抽屉折叠交互 (移动端)
+        function toggleSidebar(show) {
+            const sidebar = $('main-sidebar');
+            const backdrop = $('mobile-sidebar-backdrop');
+            const isCurrentlyOpen = !sidebar.classList.contains('-translate-x-full');
+            const shouldOpen = show !== undefined ? show : !isCurrentlyOpen;
+
+            if (shouldOpen) {
+                sidebar.classList.remove('-translate-x-full');
+                backdrop.classList.remove('hidden');
+            } else {
+                sidebar.classList.add('-translate-x-full');
+                backdrop.classList.add('hidden');
+            }
+        }
+
+        function showToast(msg, type = 'info', duration = 2500) {
+            const container = $('toast-container');
+            const el = document.createElement('div');
+            const bgClass = type === 'success' ? 'bg-emerald-600 text-white' : (type === 'error' ? 'bg-red-600 text-white' : 'bg-slate-900 text-white');
+            el.className = `px-4 py-2 rounded-lg text-xs font-medium shadow-xl pointer-events-auto transition-all animate-slide-up flex items-center gap-2 ${bgClass}`;
+            el.textContent = msg;
+            container.appendChild(el);
+            setTimeout(() => {
+                el.style.opacity = '0';
+                el.style.transform = 'translateY(10px)';
+                setTimeout(() => el.remove(), 250);
+            }, duration);
+        }
+
+        function initChatWorkbench() {
+            try {
+                chatSessions = JSON.parse(localStorage.getItem('flow2api_chat_sessions') || '[]');
+            } catch (e) { chatSessions = []; }
+            if (!chatSessions.length) {
+                chatSessions = [{
+                    id: 1,
+                    title: '新画图任务',
+                    model: 'Nano Banana 2.1',
+                    messages: []
+                }];
+            }
+            renderChatSessionList();
+            renderCurrentChatMessages();
+        }
+
+        function renderChatSessionList() {
+            const list = $('chatSessionList');
+            list.innerHTML = chatSessions.map(s => {
+                const isActive = s.id === activeChatSessionId;
+                const isVid = s.model && s.model.includes('Omni');
+                return `
+                    <div onclick="selectChatSession(${s.id})" class="p-2.5 rounded-xl cursor-pointer transition-colors ${isActive ? 'bg-slate-100 border border-slate-200/90 shadow-sm text-slate-900' : 'hover:bg-slate-50 border border-transparent text-slate-600'}">
+                        <div class="flex items-center justify-between">
+                            <p class="text-xs font-bold text-slate-800 truncate">${escapeHtml(s.title || '新任务')}</p>
+                            <span class="text-[10px] px-1.5 py-0.2 rounded font-medium ${isVid ? 'bg-purple-50 text-purple-700' : 'bg-blue-50 text-blue-700'}">${isVid ? '视频' : '图片'}</span>
+                        </div>
+                        <p class="text-[11px] text-slate-400 mt-1 flex justify-between">
+                            <span class="truncate">${escapeHtml(s.model || 'Nano Banana 2.1')}</span>
+                            <span>${s.messages ? s.messages.length : 0} 条</span>
+                        </p>
+                    </div>
+                `;
+            }).join('');
+        }
+
+        function selectChatSession(id) {
+            activeChatSessionId = id;
+            if (window.innerWidth < 768) {
+                toggleSidebar(false);
+            }
+            renderChatSessionList();
+            renderCurrentChatMessages();
+        }
+
+        function renderCurrentChatMessages() {
+            const s = chatSessions.find(x => x.id === activeChatSessionId) || chatSessions[0];
+            $('currentChatTitle').textContent = s.title || '新画图任务';
+            if ($('currentChatBadge')) {
+                $('currentChatBadge').textContent = s.model || 'Nano Banana 2.1';
+            }
+            const container = $('chatMessagesContainer');
+            if (!s.messages || !s.messages.length) {
+                container.innerHTML = `
+                    <div class="text-center py-20 text-slate-400 text-xs">
+                        <p>请在下方输入画面提示词，选择模型并开始生成</p>
+                    </div>
+                `;
+                return;
+            }
+
+            container.innerHTML = s.messages.map(m => {
+                if (m.role === 'user') {
+                    return `
+                        <div class="flex items-start gap-2.5 justify-end chat-bubble-enter">
+                            <div class="max-w-[88%] sm:max-w-xl bg-slate-900 text-white rounded-2xl px-4 py-2.5 shadow-sm text-xs leading-relaxed">
+                                <p>${escapeHtml(m.content)}</p>
+                                <div class="mt-1 text-[10px] text-slate-400 text-right">${escapeHtml(m.meta || '')}</div>
+                            </div>
+                        </div>
+                    `;
+                } else {
+                    const isVid = m.mediaType === 'video';
+                    const urls = Array.isArray(m.urls) && m.urls.length ? m.urls : (m.url ? [m.url] : []);
+                    const isMulti = urls.length > 1;
+                    return `
+                        <div class="flex items-start gap-2.5 chat-bubble-enter">
+                            <div class="max-w-[95%] sm:max-w-2xl bg-white dark:bg-[#121214] border border-slate-200/90 dark:border-[#27272a] rounded-2xl p-3 shadow-sm space-y-2.5">
+                                <div class="${isMulti ? 'grid grid-cols-1 sm:grid-cols-2 gap-2.5' : ''}">
+                                    ${urls.map((u, idx) => `
+                                        <div class="relative rounded-xl overflow-hidden bg-black group border border-slate-100 dark:border-zinc-800">
+                                            ${isVid ? `
+                                                <video src="${u}" controls class="w-full max-h-[380px] object-cover"></video>
+                                            ` : `
+                                                <img src="${u}" class="w-full ${isMulti ? 'h-52' : 'max-h-[380px]'} object-cover cursor-pointer hover:opacity-95" onclick="openMediaPreview('${u}', 'image')">
+                                            `}
+                                            ${isMulti ? `
+                                                <span class="absolute top-2 left-2 px-1.5 py-0.5 rounded bg-black/70 text-white font-mono text-[10px]">#${idx + 1}</span>
+                                                <div class="absolute bottom-2 right-2 flex items-center gap-1 opacity-90 group-hover:opacity-100">
+                                                    <button onclick="copyToClipboard('${u}')" class="px-2 py-0.5 rounded bg-black/75 text-white text-[10px] hover:bg-black">复制</button>
+                                                    <a href="${u}" download class="px-2 py-0.5 rounded bg-white/90 text-slate-900 text-[10px] font-semibold hover:bg-white">下载</a>
+                                                </div>
+                                            ` : ''}
+                                        </div>
+                                    `).join('')}
+                                </div>
+                                <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs pt-1">
+                                    <span class="text-[11px] text-emerald-600 dark:text-emerald-400 font-medium">✅ 生成成功 (${urls.length} 张) · 耗时 ${m.duration || 0}s</span>
+                                    <div class="flex items-center gap-1.5 self-end sm:self-auto">
+                                        <button onclick="quotePrompt('${escapeHtml(m.prompt || '')}')" class="px-2.5 py-1 rounded border border-slate-200 dark:border-zinc-700 hover:bg-slate-50 dark:hover:bg-zinc-800 text-slate-600 dark:text-zinc-300 text-xs">引用</button>
+                                        ${!isMulti && urls[0] ? `
+                                            <button onclick="copyToClipboard('${urls[0]}')" class="px-2.5 py-1 rounded border border-slate-200 dark:border-zinc-700 hover:bg-slate-50 dark:hover:bg-zinc-800 text-slate-600 dark:text-zinc-300 text-xs">复制链接</button>
+                                            <a href="${urls[0]}" download class="px-3 py-1 rounded bg-slate-900 dark:bg-zinc-100 text-white dark:text-zinc-900 text-xs font-medium inline-block">下载</a>
+                                        ` : ''}
+                                    </div>
+                                </div>
+                            </div>
+                        </div>
+                    `;
+                }
+            }).join('');
+            container.scrollTop = container.scrollHeight;
+        }
+
+        async function handleChatSend() {
+            const input = $('chatPromptInput');
+            const prompt = input.value.trim();
+            if (!prompt) return;
+
+            const model = $('chatSelectModel').value;
+            const aspect = $('chatSelectAspect').value;
+            const size = $('chatSelectSize').value;
+            const duration = $('chatSelectDuration').value;
+            const count = parseInt($('chatSelectCount')?.value || '1', 10) || 1;
+            const isVideo = model.includes('Omni');
+
+            const s = chatSessions.find(x => x.id === activeChatSessionId);
+            if (s && (!s.messages || !s.messages.length)) {
+                s.title = prompt.slice(0, 16);
+                s.model = model;
+            }
+
+            const targetTokenId = $('chatSelectToken') ? $('chatSelectToken').value : '';
+            const selectedTokenName = targetTokenId ? ($('chatSelectToken').selectedOptions[0]?.text || '') : '';
+            const countLabel = count > 1 ? ` · ×${count}张并发` : '';
+            const metaStr = `${aspect} · ${size.toUpperCase()} · ${model}${countLabel}${selectedTokenName ? ' · ' + selectedTokenName : ''}`;
+            s.messages = s.messages || [];
+            s.messages.push({ role: 'user', content: prompt, meta: metaStr });
+            input.value = '';
+            renderCurrentChatMessages();
+
+            const container = $('chatMessagesContainer');
+            const loadingBubble = document.createElement('div');
+            loadingBubble.className = "flex items-start gap-2.5 chat-bubble-enter";
+            loadingBubble.id = "chatLoadingBubble";
+            loadingBubble.innerHTML = `
+                <div class="max-w-md bg-white dark:bg-[#121214] border border-slate-200 dark:border-[#27272a] rounded-xl p-3 shadow-sm flex items-center gap-2.5 text-xs text-slate-600 dark:text-zinc-300">
+                    <div class="w-4 h-4 border-2 border-slate-900 dark:border-zinc-100 border-t-transparent rounded-full animate-spin"></div>
+                    <span>正在并发提交 ${count} 个生成任务...</span>
+                </div>
+            `;
+            container.appendChild(loadingBubble);
+            container.scrollTop = container.scrollHeight;
+
+            $('btnChatSend').disabled = true;
+            $('btnChatSend').textContent = count > 1 ? `并发生成中(${count})...` : '生成中...';
+
+            const startTime = Date.now();
+            const currentRefImg = attachedImageBase64;
+            try {
+                let targetModel = model;
+                const buildRequestBody = () => {
+                    const body = {
+                        model: targetModel,
+                        messages: [{ role: 'user', content: prompt }],
+                        stream: false,
+                        size: size,
+                        aspect_ratio: aspect
+                    };
+                    if (currentRefImg) {
+                        body.messages[0].content = [
+                            { type: 'text', text: prompt },
+                            { type: 'image_url', image_url: { url: currentRefImg } }
+                        ];
+                    }
+                    return body;
+                };
+
+                const headers = { 'Content-Type': 'application/json' };
+                if (adminApiKey) {
+                    headers['Authorization'] = `Bearer ${adminApiKey}`;
+                }
+                if (targetTokenId) {
+                    headers['X-Target-Token-Id'] = targetTokenId;
+                }
+
+                const tasks = Array.from({ length: count }, () =>
+                    fetch('/v1/chat/completions', {
+                        method: 'POST',
+                        headers,
+                        body: JSON.stringify(buildRequestBody()),
+                        credentials: 'include'
+                    }).then(async (res) => {
+                        if (!res.ok) {
+                            const err = await res.json().catch(() => ({}));
+                            throw new Error(err.error?.message || err.detail || res.statusText);
+                        }
+                        const data = await res.json();
+                        const choice = (data.choices && data.choices[0]) || {};
+                        const msgContent = choice.message?.content || '';
+                        const url = data.url || extractUrl(msgContent);
+                        if (!url) throw new Error('未能提取生成的文件 URL');
+                        return url;
+                    })
+                );
+
+                const results = await Promise.allSettled(tasks);
+                const durationSec = ((Date.now() - startTime) / 1000).toFixed(1);
+                loadingBubble.remove();
+
+                const successUrls = results.filter(r => r.status === 'fulfilled').map(r => r.value);
+                const failedErrors = results.filter(r => r.status === 'rejected').map(r => r.reason?.message || '未知错误');
+
+                if (successUrls.length > 0) {
+                    s.messages.push({
+                        role: 'assistant',
+                        mediaType: isVideo ? 'video' : 'image',
+                        url: successUrls[0],
+                        urls: successUrls,
+                        prompt: prompt,
+                        duration: durationSec
+                    });
+                    saveChatSessions();
+                    renderCurrentChatMessages();
+                    renderChatSessionList();
+                    if (failedErrors.length > 0) {
+                        showToast(`成功 ${successUrls.length} 张，失败 ${failedErrors.length} 张: ${failedErrors[0]}`, 'info', 3500);
+                    } else {
+                        showToast(`成功生成 ${successUrls.length} 张画面！`, 'success');
+                    }
+                } else {
+                    showToast('生成失败: ' + (failedErrors[0] || '请求失败'), 'error');
+                }
+            } catch (err) {
+                loadingBubble.remove();
+                showToast('请求异常: ' + err.message, 'error');
+            } finally {
+                $('btnChatSend').disabled = false;
+                $('btnChatSend').textContent = '生成画面';
+                removeChatRefImage();
+            }
+        }
+
+        function extractUrl(text) {
+            if (!text) return '';
+            const mImg = text.match(/!\[.*?\]\((.*?)\)/);
+            if (mImg) return mImg[1];
+            const mVid = text.match(/<video[^>]+src=['"](.*?)['"]/);
+            if (mVid) return mVid[1];
+            if (text.startsWith('http://') || text.startsWith('https://')) return text.trim();
+            return '';
+        }
+
+        function saveChatSessions() {
+            try {
+                localStorage.setItem('flow2api_chat_sessions', JSON.stringify(chatSessions.slice(0, 20)));
+            } catch (e) {}
+        }
+
+        function onChatModelChange() {
+            const model = $('chatSelectModel').value;
+            const isVideo = model.includes('Omni');
+            $('chatBoxDuration').classList.toggle('hidden', !isVideo);
+            $('chatBoxResolution').classList.toggle('hidden', isVideo);
+        }
+
+        function handleChatFileInput(e) {
+            const file = e.target.files[0];
+            if (!file) return;
+            const reader = new FileReader();
+            reader.onload = function(evt) {
+                attachedImageBase64 = evt.target.result;
+                $('chatRefThumb').src = attachedImageBase64;
+                $('chatRefPreview').classList.remove('hidden');
+            };
+            reader.readAsDataURL(file);
+        }
+
+        function removeChatRefImage() {
+            attachedImageBase64 = null;
+            $('chatRefPreview').classList.add('hidden');
+            $('chatRefThumb').src = '';
+        }
+
+        function newChatSession() {
+            const newId = Date.now();
+            chatSessions.unshift({
+                id: newId,
+                title: '新任务',
+                model: $('chatSelectModel').value,
+                messages: []
+            });
+            activeChatSessionId = newId;
+            if (window.innerWidth < 768) {
+                toggleSidebar(false);
+            }
+            saveChatSessions();
+            renderChatSessionList();
+            renderCurrentChatMessages();
+            $('chatPromptInput').focus();
+        }
+
+        function clearCurrentChatMessages() {
+            const s = chatSessions.find(x => x.id === activeChatSessionId);
+            if (s && confirm('确定清空当前任务的消息记录吗？')) {
+                s.messages = [];
+                saveChatSessions();
+                renderCurrentChatMessages();
+            }
+        }
+
+        function clearAllChatSessions() {
+            if (!confirm('确定清空所有历史对话记录吗？')) return;
+            chatSessions = [{
+                id: Date.now(),
+                title: '新画图任务',
+                model: $('chatSelectModel').value,
+                messages: []
+            }];
+            activeChatSessionId = chatSessions[0].id;
+            saveChatSessions();
+            renderChatSessionList();
+            renderCurrentChatMessages();
+            if (window.innerWidth < 768) toggleSidebar(false);
+            showToast('历史记录已清空', 'info');
+        }
+
+        function openMediaPreview(url, type) {
+            const modal = $('media-modal');
+            const body = $('media-modal-body');
+            const dl = $('media-modal-download');
+            if (dl) dl.href = url;
+            const isVid = type === 'video' || url.endsWith('.mp4') || url.endsWith('.webm');
+            if (isVid) {
+                body.innerHTML = `<video src="${url}" controls autoplay class="max-w-full max-h-[80vh] rounded-xl shadow-2xl bg-black"></video>`;
+            } else {
+                body.innerHTML = `<img src="${url}" class="max-w-full max-h-[82vh] rounded-xl shadow-2xl object-contain">`;
+            }
+            modal.classList.remove('hidden');
+        }
+
+        function closeMediaModal() {
+            const modal = $('media-modal');
+            const body = $('media-modal-body');
+            if (body) body.innerHTML = '';
+            modal.classList.add('hidden');
+        }
+
+        function quotePrompt(t) { $('chatPromptInput').value = t; $('chatPromptInput').focus(); }
+        function copyToClipboard(t) { navigator.clipboard.writeText(t).then(() => showToast('链接已复制到剪贴板', 'success')); }
+        function escapeHtml(s) { return String(s || '').replace(/[&<>"']/g, m => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[m]); }
+
+        function updateChatTokenSelect(tokens) {
+            const select = $('chatSelectToken');
+            if (!select) return;
+            const currentVal = select.value;
+            select.innerHTML = '<option value="">⚡ 自动分配 (负载均衡)</option>' +
+                tokens.map(t => {
+                    const email = t.email || '-';
+                    const label = t.remark ? `${email} (${t.remark})` : email;
+                    const status = t.is_active ? '' : ' [已禁用]';
+                    return `<option value="${t.id}" ${t.is_active ? '' : 'disabled'}>👤 ${escapeHtml(label)}${status}</option>`;
+                }).join('');
+            if (currentVal && Array.from(select.options).some(o => o.value === currentVal)) {
+                select.value = currentVal;
+            }
+        }
+
+        async function loadTokens() {
+            try {
+                const res = await fetch('/api/tokens', { credentials: 'include' });
+                if (res.ok) {
+                    const tokens = await res.json();
+                    updateChatTokenSelect(tokens);
+                }
+            } catch (e) {}
+        }
+
+        function copyToClipboardRobust(text, successMsg = '已复制到剪贴板') {
+            if (!text) return;
+            if (window.isSecureContext && navigator.clipboard && navigator.clipboard.writeText) {
+                navigator.clipboard.writeText(text).then(() => {
+                    alert(successMsg);
+                }).catch(() => {
+                    fallbackExecCopy(text, successMsg);
+                });
+                return;
+            }
+            fallbackExecCopy(text, successMsg);
+        }
+
+        function fallbackExecCopy(text, successMsg) {
+            const textarea = document.createElement('textarea');
+            textarea.value = text;
+            textarea.setAttribute('readonly', '');
+            textarea.style.position = 'fixed';
+            textarea.style.top = '0';
+            textarea.style.left = '0';
+            textarea.style.width = '2em';
+            textarea.style.height = '2em';
+            textarea.style.padding = '0';
+            textarea.style.border = 'none';
+            textarea.style.outline = 'none';
+            textarea.style.boxShadow = 'none';
+            textarea.style.background = 'transparent';
+            textarea.style.opacity = '0';
+            textarea.style.zIndex = '-9999';
+            document.body.appendChild(textarea);
+            
+            textarea.focus();
+            textarea.select();
+            textarea.setSelectionRange(0, textarea.value.length);
+            
+            try {
+                const successful = document.execCommand('copy');
+                if (successful) {
+                    alert(successMsg);
+                } else {
+                    prompt('请按 Ctrl+C 复制插件商店链接：', text);
+                }
+            } catch (err) {
+                prompt('请按 Ctrl+C 复制插件商店链接：', text);
+            } finally {
+                if (document.body.contains(textarea)) {
+                    document.body.removeChild(textarea);
+                }
+            }
+        }
+
+        function copyCookiePluginUrl() {
+            const url = 'https://chromewebstore.google.com/detail/editthiscookie-v3/ojfebgpkimhlhcblbalbfjblapadhbol?hl=zh-CN&utm_source=ext_sidebar';
+            copyToClipboardRobust(url, '插件商店地址已复制！可直接在浏览器打开安装');
+        }
+        window.copyCookiePluginUrl = copyCookiePluginUrl;
+
+        window.addEventListener('DOMContentLoaded', async () => {
+            ThemeManager.init();
+            initChatWorkbench();
+            loadTokens();
+            try {
+                const res = await fetch('/api/admin/config', { credentials: 'include' });
+                if (res.ok) {
+                    const d = await res.json();
+                    adminApiKey = d.api_key || '';
+                }
+            } catch (e) {}
+        });
+    </script>
 </body>
 </html>

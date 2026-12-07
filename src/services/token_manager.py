@@ -2,6 +2,7 @@
 
 import asyncio
 import hashlib
+import json
 import time
 from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, Optional, List
@@ -357,18 +358,61 @@ class TokenManager:
                     f"[DELETE_TOKEN] 清理 personal 浏览器状态失败: {e}"
                 )
 
-    async def enable_token(self, token_id: int):
-        """Enable a token and reset error count"""
-        # Enable the token
+    async def enable_token(self, token_id: int, reason: Optional[str] = None):
+        """Enable a token, reset error count, and write audit log"""
+        token = await self.db.get_token(token_id)
+        email = token.email if token else f"ID_{token_id}"
+        enable_reason = reason or "账号启用"
+
         await self.db.update_token(
             token_id, is_active=True, ban_reason=None, banned_at=None
         )
-        # Reset error count when enabling (only reset total error_count, keep today_error_count)
         await self.db.reset_error_count(token_id)
+        debug_logger.log_info(
+            f"[TOKEN_ENABLED] 账号已启用: Token {token_id} ({email}), 说明: {enable_reason}"
+        )
+        try:
+            await self.db.create_log(
+                token_id=token_id,
+                operation="TOKEN_ENABLE",
+                request_body=json.dumps({"action": "enable", "token_id": token_id, "email": email}),
+                response_body=json.dumps({"status": "enabled", "reason": enable_reason}),
+                status_code=200,
+                duration=0.0,
+                status_text="account_enabled",
+                progress=100,
+            )
+        except Exception as e:
+            debug_logger.log_warning(f"[TOKEN_ENABLED] 记录启用审计日志失败: {e}")
 
-    async def disable_token(self, token_id: int):
-        """Disable a token"""
-        await self.db.update_token(token_id, is_active=False)
+    async def disable_token(self, token_id: int, reason: Optional[str] = None):
+        """Disable a token, record ban reason, and write audit log"""
+        token = await self.db.get_token(token_id)
+        email = token.email if token else f"ID_{token_id}"
+        ban_reason = reason or "账号禁用 (未说明原因)"
+
+        await self.db.update_token(
+            token_id,
+            is_active=False,
+            ban_reason=ban_reason,
+            banned_at=datetime.now(timezone.utc),
+        )
+        debug_logger.log_warning(
+            f"[TOKEN_DISABLED] 账号已禁用: Token {token_id} ({email}), 原因: {ban_reason}"
+        )
+        try:
+            await self.db.create_log(
+                token_id=token_id,
+                operation="TOKEN_BAN",
+                request_body=json.dumps({"action": "disable", "token_id": token_id, "email": email}),
+                response_body=json.dumps({"status": "disabled", "reason": ban_reason}),
+                status_code=403,
+                duration=0.0,
+                status_text="account_disabled",
+                progress=0,
+            )
+        except Exception as e:
+            debug_logger.log_warning(f"[TOKEN_DISABLED] 记录禁用审计日志失败: {e}")
 
     # ========== Token添加 (支持Project创建) ==========
 
@@ -842,10 +886,22 @@ class TokenManager:
                 )
                 return False
 
+            clean_reasons = [r for r in failure_reasons if r]
+            reason_detail = clean_reasons[0] if clean_reasons else "Google Session 凭据认证失败"
+            ban_reason = f"凭据刷新失败: {reason_detail}"
             debug_logger.log_error(
-                f"[AT_REFRESH] Token {token_id}: all refresh attempts failed, disabling token"
+                f"[AT_REFRESH] Token {token_id}: all refresh attempts failed, disabling token ({ban_reason})"
             )
-            await self.disable_token(token_id)
+            await self.disable_token(token_id, reason=ban_reason)
+            try:
+                from .plugin_sync_service import plugin_sync_coordinator
+                latest_tok = await self.db.get_token(token_id)
+                if latest_tok and latest_tok.email:
+                    await plugin_sync_coordinator.request_sync(
+                        latest_tok.email, reason="at_refresh_failed", manual=False
+                    )
+            except Exception:
+                pass
             self._clear_at_validation_cache(token_id)
             return False
 
@@ -1103,6 +1159,10 @@ class TokenManager:
             "last_st_refresh_at": datetime.now(timezone.utc),
             "last_st_refresh_result": "success",
         }
+        if not token.is_active and str(getattr(token, "ban_reason", "") or "").startswith("需重新同步"):
+            updates["is_active"] = True
+            updates["ban_reason"] = None
+            updates["banned_at"] = None
         if "credits" in session:
             updates["credits"] = session["credits"]
         if "userPaygateTier" in session:
@@ -1125,16 +1185,57 @@ class TokenManager:
             raise RuntimeError("Cookie 在刷新期间已更新，请使用最新登录态重试")
         self._mark_at_valid(token_id)
         self._last_at_refresh_error.pop(token_id, None)
+        try:
+            from .webhook_service import get_webhook_service
+            get_webhook_service(self.db).mark_token_recovered(token_id)
+        except Exception:
+            pass
+        try:
+            from .plugin_sync_service import plugin_sync_coordinator
+            await plugin_sync_coordinator.mark_synced(observed_raw or token.email)
+        except Exception:
+            pass
         record_token_refresh("st", "success")
         debug_logger.log_info(f"[COOKIE_REFRESH] Token {token_id}: Cookie 刷新并验证成功")
         return new_st
 
     async def _record_cookie_refresh_failure(self, token: Token, error: str) -> None:
-        await self.db.update_token_if_cookie_matches(
-            token.id, token.google_cookies,
-            last_st_refresh_at=datetime.now(timezone.utc),
-            last_st_refresh_result=error,
+        now_utc = datetime.now(timezone.utc)
+        updates: Dict[str, Any] = {
+            "last_st_refresh_at": now_utc,
+            "last_st_refresh_result": error,
+        }
+        err_lower = str(error or "").lower()
+        is_auth_fail = any(
+            k in err_lower
+            for k in ("401", "cookie", "登录", "signin", "unauthenticated", "credentials", "无效", "失效")
         )
+        is_at_expired = True
+        if token.at_expires:
+            at_exp = token.at_expires if token.at_expires.tzinfo else token.at_expires.replace(tzinfo=timezone.utc)
+            if at_exp > now_utc:
+                is_at_expired = False
+
+        if token.is_active and (is_auth_fail or is_at_expired):
+            updates["is_active"] = False
+            updates["ban_reason"] = f"需重新同步: {error}"
+            updates["banned_at"] = now_utc
+            debug_logger.log_warning(
+                f"[COOKIE_REFRESH] Token {token.id} ({token.email}) 刷新失败且凭据已过期或失效，自动暂时禁用: {error}"
+            )
+
+        await self.db.update_token_if_cookie_matches(
+            token.id, token.google_cookies, **updates
+        )
+        if is_auth_fail or is_at_expired:
+            try:
+                from .plugin_sync_service import plugin_sync_coordinator
+                if token.email:
+                    await plugin_sync_coordinator.request_sync(
+                        token.email, reason="cookie_expired", manual=False
+                    )
+            except Exception:
+                pass
         record_token_refresh("st", "failure")
 
     async def _try_protocol_refresh_st(
@@ -1260,6 +1361,20 @@ class TokenManager:
                     f"[PROTOCOL_REFRESH] Token {getattr(token, 'id', '?')}: 后台刷新异常 - {e}"
                 )
 
+        # 对处于“需重新同步/凭据刷新失败”禁用状态的账号，自动向对应插件下发同步指令（内置 10 分钟冷却保护）
+        try:
+            from .plugin_sync_service import plugin_sync_coordinator
+            all_tokens = await self.db.get_all_tokens()
+            for t in all_tokens:
+                if not t.is_active and t.email:
+                    reason_text = str(t.ban_reason or "")
+                    if "需重新同步" in reason_text or "凭据刷新失败" in reason_text:
+                        await plugin_sync_coordinator.request_sync(
+                            t.email, reason="cookie_expired", manual=False
+                        )
+        except Exception as e:
+            debug_logger.log_warning(f"[PROTOCOL_REFRESH] 插件联动检查异常: {e}")
+
     async def _protocol_refresh_loop(self) -> None:
         while True:
             await asyncio.sleep(60)
@@ -1347,11 +1462,12 @@ class TokenManager:
         admin_config = await self.db.get_admin_config()
 
         if stats and stats.consecutive_error_count >= admin_config.error_ban_threshold:
+            ban_reason = f"连续错误超限 ({stats.consecutive_error_count}/{admin_config.error_ban_threshold})"
             debug_logger.log_warning(
                 f"[TOKEN_BAN] Token {token_id} consecutive error count ({stats.consecutive_error_count}) "
                 f"reached threshold ({admin_config.error_ban_threshold}), auto-disabling"
             )
-            await self.disable_token(token_id)
+            await self.disable_token(token_id, reason=ban_reason)
 
     async def record_success(self, token_id: int):
         """Record successful request (reset consecutive error count)
@@ -1370,12 +1486,7 @@ class TokenManager:
         debug_logger.log_warning(
             f"[429_BAN] 禁用Token {token_id} (原因: 429 Rate Limit)"
         )
-        await self.db.update_token(
-            token_id,
-            is_active=False,
-            ban_reason="429_rate_limit",
-            banned_at=datetime.now(timezone.utc),
-        )
+        await self.disable_token(token_id, reason="429_rate_limit")
 
     async def auto_unban_429_tokens(self):
         """自动解禁因429被禁用的token
@@ -1437,7 +1548,7 @@ class TokenManager:
 
     # ========== 余额刷新 ==========
 
-    async def refresh_credits(self, token_id: int) -> int:
+    async def refresh_credits(self, token_id: int, *, raise_on_error: bool = False) -> int:
         """刷新Token余额
 
         Returns:
@@ -1445,11 +1556,15 @@ class TokenManager:
         """
         token = await self.db.get_token(token_id)
         if not token:
+            if raise_on_error:
+                raise ValueError("Token not found")
             return 0
 
         # 确保AT有效
         token = await self.ensure_valid_token(token)
         if not token:
+            if raise_on_error:
+                raise ValueError("Token validation failed")
             return 0
 
         try:
@@ -1473,4 +1588,6 @@ class TokenManager:
             debug_logger.log_error(
                 f"Failed to refresh credits for token {token_id}: {str(e)}"
             )
+            if raise_on_error:
+                raise
             return 0

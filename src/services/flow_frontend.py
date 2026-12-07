@@ -6,7 +6,7 @@ import random
 import re
 import uuid
 from http.cookiejar import CookieJar
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Union
 from urllib.parse import quote, urlencode, urlparse, urljoin
 
 from curl_cffi import CurlInfo, CurlOpt
@@ -166,11 +166,27 @@ class FlowFrontendMixin:
     def _map_frontend_image_aspect_ratio(aspect_ratio: str) -> int:
         mapping = {
             "IMAGE_ASPECT_RATIO_SQUARE": 1,
+            "SQUARE": 1,
+            "1:1": 1,
             "IMAGE_ASPECT_RATIO_PORTRAIT": 2,
+            "PORTRAIT": 2,
+            "9:16": 2,
             "IMAGE_ASPECT_RATIO_16_9": 3,
             "IMAGE_ASPECT_RATIO_LANDSCAPE": 3,
-            "IMAGE_ASPECT_RATIO_LANDSCAPE_FOUR_THREE": 4,
-            "IMAGE_ASPECT_RATIO_PORTRAIT_THREE_FOUR": 5,
+            "LANDSCAPE": 3,
+            "16:9": 3,
+            "IMAGE_ASPECT_RATIO_PORTRAIT_THREE_FOUR": 4,
+            "IMAGE_ASPECT_RATIO_THREE_FOUR": 4,
+            "PORTRAIT_THREE_FOUR": 4,
+            "PORTRAIT_3_4": 4,
+            "THREE_FOUR": 4,
+            "3:4": 4,
+            "IMAGE_ASPECT_RATIO_LANDSCAPE_FOUR_THREE": 5,
+            "IMAGE_ASPECT_RATIO_FOUR_THREE": 5,
+            "LANDSCAPE_FOUR_THREE": 5,
+            "LANDSCAPE_4_3": 5,
+            "FOUR_THREE": 5,
+            "4:3": 5,
         }
         try:
             return mapping[str(aspect_ratio or "").strip().upper()]
@@ -208,6 +224,7 @@ class FlowFrontendMixin:
         recaptcha_token: str,
         session_id: str,
         image_inputs: Optional[List[Dict[str, Any]]] = None,
+        thinking_level: Optional[Union[str, int]] = None,
     ) -> List[Any]:
         reference_media_ids = [
             str(image_input.get("name") or image_input.get("mediaId") or "").strip()
@@ -217,6 +234,36 @@ class FlowFrontendMixin:
         reference_media_ids = [item for item in reference_media_ids if item]
         client_context = self._frontend_project_context(project_id, recaptcha_token)
         seed = random.randint(1, 2147483647)
+
+        # 思考等级映射: 1=minimal(最低), 2=low(低), 3=medium(中), 4=high(高)
+        thinking_map = {
+            "minimal": 1,
+            "min": 1,
+            "1": 1,
+            1: 1,
+            "low": 2,
+            "2": 2,
+            2: 2,
+            "med": 3,
+            "medium": 3,
+            "3": 3,
+            3: 3,
+            "high": 4,
+            "4": 4,
+            4: 4,
+        }
+        tl_int = thinking_map.get(str(thinking_level).lower(), None) if thinking_level is not None else None
+        # 如果模型名称自带 THINKING 后缀，也自动解析为对应的 thinking level 并统一 model_name 为 BELUGA
+        if "THINKING_LOW" in model_name:
+            tl_int = tl_int or 2
+            model_name = "BELUGA"
+        elif "THINKING_MED" in model_name:
+            tl_int = tl_int or 3
+            model_name = "BELUGA"
+        elif "THINKING_HIGH" in model_name:
+            tl_int = tl_int or 4
+            model_name = "BELUGA"
+
         request: List[Any] = [
             None,
             None,
@@ -233,6 +280,9 @@ class FlowFrontendMixin:
             session_id,
             str(uuid.uuid4()).upper(),
         ]
+        if tl_int is not None:
+            request.append(tl_int)
+
         return [
             None,
             [request],
@@ -781,6 +831,22 @@ class FlowFrontendMixin:
         )
         if not rpc_cookie_header:
             raise RuntimeError("Flow frontend RPC requires Google session cookies")
+        fp = self.get_request_fingerprint() if hasattr(self, "get_request_fingerprint") else {}
+        effective_ua = str((fp or {}).get("user_agent") or "").strip() or "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36"
+        
+        # 根据实际生效的 User-Agent 动态匹配 sec-ch-ua 标头，避免指纹冲突
+        if "Linux" in effective_ua:
+            sec_platform = '"Linux"'
+        elif "Mac" in effective_ua:
+            sec_platform = '"macOS"'
+        else:
+            sec_platform = '"Windows"'
+            
+        chrome_major = "124"
+        c_ver = re.search(r"Chrome/(\d+)", effective_ua)
+        if c_ver:
+            chrome_major = c_ver.group(1)
+
         headers = {
             "Accept": "*/*",
             "Accept-Language": self._get_primary_accept_language(
@@ -790,6 +856,10 @@ class FlowFrontendMixin:
             "Cookie": rpc_cookie_header,
             "Origin": "https://flow.google.com",
             "Referer": "https://flow.google.com/",
+            "User-Agent": effective_ua,
+            "sec-ch-ua": f'"Chromium";v="{chrome_major}", "Google Chrome";v="{chrome_major}", "Not-A.Brand";v="99"',
+            "sec-ch-ua-mobile": "?0",
+            "sec-ch-ua-platform": sec_platform,
             "sec-fetch-dest": "empty",
             "sec-fetch-mode": "cors",
             "sec-fetch-site": "same-origin",

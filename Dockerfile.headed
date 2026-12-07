@@ -9,7 +9,8 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
     PERSONAL_BROWSER_HEADLESS=0 \
     PLAYWRIGHT_BROWSERS_PATH=0
 
-RUN apt-get update \
+RUN sed -i 's/deb.debian.org/mirrors.ustc.edu.cn/g' /etc/apt/sources.list.d/debian.sources 2>/dev/null || sed -i 's/deb.debian.org/mirrors.ustc.edu.cn/g' /etc/apt/sources.list \
+    && apt-get update \
     && apt-get install -y --no-install-recommends \
         fluxbox \
         x11-utils \
@@ -20,7 +21,7 @@ RUN apt-get update \
 # 在镜像构建阶段预装 Playwright Chromium，供 personal/browser 模式复用
 COPY requirements.txt ./
 
-RUN pip install --no-cache-dir --root-user-action=ignore -r requirements.txt \
+RUN pip install --no-cache-dir -i https://pypi.tuna.tsinghua.edu.cn/simple --root-user-action=ignore -r requirements.txt \
     && python -m playwright install --with-deps chromium
 
 COPY . .
