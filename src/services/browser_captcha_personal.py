@@ -9387,9 +9387,13 @@ class BrowserCaptchaService:
     ) -> list[str]:
         """Build the candidate bootstrap URLs for the requested reCAPTCHA script."""
         normalized_path = script_path.lstrip("/")
-        # 默认优先 recaptcha.net；google.com 仅作为回退。
-        hosts = ["https://www.recaptcha.net", "https://www.google.com"]
-        suffix = f"?render={website_key}" if website_key else ""
+        # 优先使用 www.google.com（匹配 flow.google.com 原生 CSP 白名单），recaptcha.net 作为回退。
+        hosts = ["https://www.google.com", "https://www.recaptcha.net"]
+        suffix = (
+            f"?trustedtypes=true&render={website_key}"
+            if website_key
+            else "?trustedtypes=true"
+        )
         return [f"{host}/{normalized_path}{suffix}" for host in hosts]
 
     async def _resolve_personal_proxy_download_url(self) -> Optional[str]:
@@ -10035,8 +10039,36 @@ class BrowserCaptchaService:
                     state.startedAt = now();
                     state.finishedAt = 0;
                     state.attempts = Number(state.attempts || 0) + 1;
+                    const toTrustedUrl = (rawUrl) => {{
+                        try {{
+                            if (window.trustedTypes && typeof window.trustedTypes.createPolicy === 'function') {{
+                                if (!window.__flow2apiTrustedPolicy) {{
+                                    window.__flow2apiTrustedPolicy = window.trustedTypes.createPolicy('flow2api-recaptcha', {{
+                                        createScriptURL: (u) => u,
+                                    }});
+                                }}
+                                return window.__flow2apiTrustedPolicy.createScriptURL(rawUrl);
+                            }}
+                            if (window.trustedTypes && window.trustedTypes.defaultPolicy && typeof window.trustedTypes.defaultPolicy.createScriptURL === 'function') {{
+                                return window.trustedTypes.defaultPolicy.createScriptURL(rawUrl);
+                            }}
+                        }} catch (_ttErr) {{}}
+                        return rawUrl;
+                    }};
                     const script = document.createElement('script');
-                    script.src = urls[index];
+                    const nonceNode = document.querySelector('script[nonce]');
+                    const pageNonce = nonceNode ? (nonceNode.nonce || nonceNode.getAttribute('nonce') || '') : '';
+                    if (pageNonce) {{
+                        script.nonce = pageNonce;
+                        script.setAttribute('nonce', pageNonce);
+                    }}
+                    try {{
+                        script.src = toTrustedUrl(urls[index]);
+                    }} catch (assignErr) {{
+                        finish('error', `script src assign failed: ${{assignErr?.message || assignErr}}`);
+                        loadScript(index + 1);
+                        return;
+                    }}
                     script.async = true;
                     let settled = false;
                     const finish = (status, error) => {{
@@ -11150,11 +11182,11 @@ class BrowserCaptchaService:
         if initial_settle_seconds > 0:
             await tab.sleep(initial_settle_seconds)
 
-        max_wait_seconds = 12.0 if self.headless else 15.0
+        max_wait_seconds = 10.0 if self.headless else 12.0
         if IS_DOCKER:
-            max_wait_seconds = max(max_wait_seconds, 20.0)
+            max_wait_seconds = max(max_wait_seconds, 12.0)
         if self._proxy_url:
-            max_wait_seconds += 5.0
+            max_wait_seconds += 3.0
 
         poll_interval_seconds = 0.5
         max_attempts = max(1, int(max_wait_seconds / poll_interval_seconds))

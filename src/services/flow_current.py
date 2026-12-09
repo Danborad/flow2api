@@ -10,6 +10,7 @@ import base64
 import hashlib
 import io
 import json
+import os
 import random
 import re
 import time
@@ -512,7 +513,7 @@ class CurrentFlowClientMixin:
         max_retries: int,
         unusual_activity_hits: int,
     ) -> Optional[str]:
-        """外部/非内置打码在同号最后一次重试（或首次命中 Google 风控后的补试）时，
+        """外部/非内置打码仅在同号最后一次重试时，
         自动切换为本机内置浏览器打码 (`personal`) 做备用兜底。"""
         if retry_attempt <= 0:
             return None
@@ -528,7 +529,11 @@ class CurrentFlowClientMixin:
         configured_method = str(configured_method).strip().lower()
         if not configured_method or configured_method in {"personal", "browser"}:
             return None
-        if retry_attempt >= max_retries - 1 or unusual_activity_hits >= 1:
+        if retry_attempt >= max_retries - 1:
+            if configured_method == "extension":
+                from ..core.config import FLOW2API_TEAM_CAPTCHA_METHOD
+
+                return FLOW2API_TEAM_CAPTCHA_METHOD
             return "personal"
         return None
 
@@ -566,7 +571,26 @@ class CurrentFlowClientMixin:
         if not str(cookie_storage or "").strip():
             raise RuntimeError("Flow frontend generation requires Google session cookies")
         unusual_activity_hits = 0
+        overall_started_at = time.time()
+        try:
+            total_timeout_seconds = float(os.getenv("FLOW_IMAGE_TOTAL_TIMEOUT", "120"))
+        except (TypeError, ValueError):
+            total_timeout_seconds = 120.0
+        if total_timeout_seconds <= 0:
+            total_timeout_seconds = 120.0
+        try:
+            single_captcha_timeout = float(os.getenv("FLOW_SINGLE_CAPTCHA_TIMEOUT", "45"))
+        except (TypeError, ValueError):
+            single_captcha_timeout = 45.0
+        if single_captcha_timeout <= 0:
+            single_captcha_timeout = 45.0
+
         for retry_attempt in range(max_retries):
+            remaining_budget = total_timeout_seconds - (time.time() - overall_started_at)
+            if remaining_budget <= 0.05:
+                timeout_msg = f"图片生成超过 {int(total_timeout_seconds)}s 超时，已中止重试"
+                debug_logger.log_warning(f"[IMAGE] {timeout_msg}")
+                raise RuntimeError(timeout_msg)
             started_at = time.time()
             browser_id = None
             submission_accepted = False
@@ -599,15 +623,29 @@ class CurrentFlowClientMixin:
                 }
                 if captcha_method_override:
                     recaptcha_kwargs["method_override"] = captcha_method_override
-                token, browser_id = await self._get_recaptcha_token(
-                    project_id,
-                    **recaptcha_kwargs,
-                )
+                captcha_cap = 20.0 if captcha_method_override == "personal" else single_captcha_timeout
+                captcha_timeout = min(captcha_cap, single_captcha_timeout, max(0.05, remaining_budget))
+                try:
+                    token, browser_id = await asyncio.wait_for(
+                        self._get_recaptcha_token(project_id, **recaptcha_kwargs),
+                        timeout=captcha_timeout,
+                    )
+                except asyncio.TimeoutError as timeout_exc:
+                    raise RuntimeError(
+                        f"获取 reCAPTCHA 超时 ({captcha_timeout:.0f}s)"
+                    ) from timeout_exc
                 attempt["recaptcha_ok"] = bool(token)
                 if not token:
                     raise RuntimeError("Failed to obtain reCAPTCHA token")
                 if progress_callback:
                     await progress_callback("submitting_image", 48)
+                remaining_after_captcha = total_timeout_seconds - (time.time() - overall_started_at)
+                if remaining_after_captcha <= 0.05:
+                    raise RuntimeError(f"图片生成超过 {int(total_timeout_seconds)}s 超时，已中止重试")
+                rpc_timeout = min(
+                    max(float(self._get_runtime_config().flow_image_request_timeout or 90), 90.0),
+                    max(15.0, remaining_after_captcha),
+                )
                 session_id = str(uuid.uuid4()).upper()
                 payload = await self._current_rpc(
                     rpc_id="ogiZ0b",
@@ -625,9 +663,7 @@ class CurrentFlowClientMixin:
                     google_cookies=google_cookies,
                     token_id=token_id,
                     project_id=project_id,
-                    timeout=max(
-                        self._get_runtime_config().flow_image_request_timeout, 90
-                    ),
+                    timeout=rpc_timeout,
                 )
                 submission_accepted = True
                 result = self._normalize_frontend_image_generation_response(payload)
@@ -654,8 +690,8 @@ class CurrentFlowClientMixin:
                 )
                 if "public_error_unusual_activity" in str(error).lower():
                     unusual_activity_hits += 1
-                # 同号最多补一次风控重试，之后交给上层换号，避免连续打码放大风控。
-                if unusual_activity_hits > 1:
+                # 达到最大重试次数仍触发风控时交给上层切号兜底。
+                if unusual_activity_hits >= max_retries:
                     await self._notify_browser_captcha_error(
                         browser_id=browser_id, project_id=project_id,
                         error_reason="Google 风控拒绝", error_message=str(error),
@@ -842,7 +878,7 @@ class CurrentFlowClientMixin:
                     continue
                 if "public_error_unusual_activity" in error_text:
                     unusual_activity_hits += 1
-                if retry_attempt >= max_retries - 1 or unusual_activity_hits > 1:
+                if retry_attempt >= max_retries - 1 or unusual_activity_hits >= max_retries:
                     await self._notify_browser_captcha_error(
                         browser_id=browser_id, project_id=project_id,
                         error_reason=self._get_retry_reason(str(error)) or str(error)[:120],

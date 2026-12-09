@@ -184,7 +184,7 @@ class LoadBalancer:
         return selected
 
     async def _check_extension_route(self, token: Token) -> tuple[bool, str]:
-        """Ensure extension captcha requests are routed to the selected account."""
+        """Do not block token selection when extension is offline; fallback handles it."""
         if config.captcha_method != "extension":
             return True, ""
 
@@ -193,15 +193,15 @@ class LoadBalancer:
 
             service = await ExtensionCaptchaService.get_instance(getattr(self.token_manager, "db", None))
             has_connection, route_key = await service.has_connection_for_token(token.id)
-            if has_connection:
-                return True, ""
-
-            available = service.describe_routes() or "none"
-            if route_key:
-                return False, f"扩展路由 {route_key} 未连接（可用路由: {available}）"
-            return False, f"扩展路由未配置或匿名插件未连接（可用路由: {available}）"
+            if not has_connection:
+                available = service.describe_routes() or "none"
+                debug_logger.log_info(
+                    f"[LOAD_BALANCER] Token {token.id} 未匹配到专属扩展 (route_key={route_key or '-'}, "
+                    f"在线扩展: {available})，将按方案A由团队打码自动兜底"
+                )
         except Exception as exc:
-            return False, f"扩展路由检查失败: {exc}"
+            debug_logger.log_warning(f"[LOAD_BALANCER] 扩展路由检查异常(不阻断调度): {exc}")
+        return True, ""
 
     async def select_token(
         self,

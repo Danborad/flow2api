@@ -61,7 +61,7 @@ TRUSTED_RECAPTCHA_HOOK_SOURCE = r"""
 
 RECAPTCHA_EXECUTE_SOURCE = r"""(async (siteKey, requestedAction, timeoutMs) => {
             const storageKey = '__flow2apiTrustedRecaptchaExecute';
-            for (let attempt = 0; attempt < 40; attempt += 1) {
+            for (let attempt = 0; attempt < 8; attempt += 1) {
                 if (window[storageKey]) break;
                 await new Promise(resolve => setTimeout(resolve, 250));
             }
@@ -109,47 +109,70 @@ RECAPTCHA_EXECUTE_SOURCE = r"""(async (siteKey, requestedAction, timeoutMs) => {
                     typeof window.grecaptcha.enterprise.render === 'function' &&
                     window.__flow2apiRecaptchaClientId === undefined
                 ) {
+                    const hostId = '__flow2apiRecaptchaHost';
+                    let hostEl = document.getElementById(hostId);
+                    if (!hostEl) {
+                        hostEl = document.createElement('div');
+                        hostEl.id = hostId;
+                        hostEl.style.display = 'none';
+                        (document.body || document.documentElement).appendChild(hostEl);
+                    }
                     window.__flow2apiRecaptchaClientId =
                         window.grecaptcha.enterprise.render(
-                            document.documentElement,
-                            { sitekey: siteKey, action: requestedAction }
+                            hostEl,
+                            { sitekey: siteKey, size: 'invisible' }
                         );
                 }
                 if (window.__flow2apiRecaptchaClientId !== undefined) {
                     executeTarget = window.__flow2apiRecaptchaClientId;
                 }
-            } catch (renderError) {
-                return {
-                    ok: false,
-                    error: renderError && renderError.message
-                        ? renderError.message
-                        : String(renderError)
-                };
+            } catch (_renderError) {
+                executeTarget = siteKey;
             }
 
             try {
                 const token = await new Promise((resolve, reject) => {
                     let settled = false;
+                    let challengeHits = 0;
+                    let timer = null;
+                    let challengeWatcher = null;
                     const finish = (handler, value) => {
                         if (settled) return;
                         settled = true;
+                        if (timer) clearTimeout(timer);
+                        if (challengeWatcher) clearInterval(challengeWatcher);
                         handler(value);
                     };
-                    const timer = setTimeout(() => {
+                    timer = setTimeout(() => {
                         finish(reject, new Error('execute timeout'));
                     }, timeoutMs);
+                    challengeWatcher = setInterval(() => {
+                        try {
+                            const hasChallenge = Array.from(
+                                document.querySelectorAll('iframe[src*="/recaptcha/"][src*="bframe"]')
+                            ).some((frame) => {
+                                const vis = window.getComputedStyle(frame).visibility;
+                                return vis !== 'hidden' && frame.offsetWidth > 100 && frame.offsetHeight > 100;
+                            });
+                            if (hasChallenge) {
+                                challengeHits += 1;
+                                if (challengeHits >= 5) {
+                                    finish(reject, new Error('recaptcha_interactive_challenge'));
+                                }
+                            } else {
+                                challengeHits = 0;
+                            }
+                        } catch (_watchErr) {}
+                    }, 500);
                     try {
                         Promise.resolve(execute(executeTarget, { action: requestedAction }))
                             .then(value => {
-                                clearTimeout(timer);
                                 finish(resolve, value);
                             })
                             .catch(error => {
-                                clearTimeout(timer);
                                 finish(reject, error);
                             });
                     } catch (error) {
-                        clearTimeout(timer);
                         finish(reject, error);
                     }
                 });

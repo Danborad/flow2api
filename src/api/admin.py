@@ -2972,9 +2972,16 @@ async def plugin_sync_websocket(
 
     await websocket.accept()
     from ..services.plugin_sync_service import plugin_sync_coordinator
+    from ..services.browser_captcha_extension import ExtensionCaptchaService
 
+    ext_service = await ExtensionCaptchaService.get_instance(db)
     client_ip = websocket.client.host if websocket.client else ""
     current_email = str(email or "").strip().lower()
+    ext_service.register_existing_connection(
+        websocket,
+        route_key=current_email,
+        client_label=client_ip or current_email,
+    )
     if current_email:
         await plugin_sync_coordinator.register_ws(current_email, websocket, client_ip=client_ip)
         pending = await plugin_sync_coordinator.consume_pending_sync(current_email, client_ip=client_ip)
@@ -2997,11 +3004,18 @@ async def plugin_sync_websocket(
             except Exception:
                 msg = {}
             msg_type = str(msg.get("type") or "").strip().lower()
+            if msg.get("req_id") or msg_type in {"captcha_result", "get_token_result"}:
+                await ext_service.handle_message(websocket, raw)
             msg_email = str(msg.get("email") or current_email or "").strip().lower()
             if msg_email and msg_email != current_email:
                 if current_email:
                     await plugin_sync_coordinator.unregister_ws(current_email, websocket)
                 current_email = msg_email
+                ext_service.register_existing_connection(
+                    websocket,
+                    route_key=current_email,
+                    client_label=client_ip or current_email,
+                )
                 await plugin_sync_coordinator.register_ws(current_email, websocket, client_ip=client_ip)
                 pending = await plugin_sync_coordinator.consume_pending_sync(current_email, client_ip=client_ip)
                 if pending:
@@ -3021,6 +3035,7 @@ async def plugin_sync_websocket(
     except Exception:
         pass
     finally:
+        ext_service.disconnect(websocket)
         if current_email:
             await plugin_sync_coordinator.unregister_ws(current_email, websocket)
 

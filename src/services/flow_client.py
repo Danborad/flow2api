@@ -5364,7 +5364,7 @@ class _FlowClientBase(FlowFrontendMixin):
                 from .browser_captcha_extension import ExtensionCaptchaService
 
                 service = await ExtensionCaptchaService.get_instance(self.db)
-                extension_timeout = 45 if action == "VIDEO_GENERATION" else 25
+                extension_timeout = 35 if action == "VIDEO_GENERATION" else 20
                 token = await service.get_token(
                     project_id, action, timeout=extension_timeout, token_id=token_id
                 )
@@ -5372,24 +5372,26 @@ class _FlowClientBase(FlowFrontendMixin):
                     self._set_request_fingerprint(None)
                     return token, None
                 debug_logger.log_warning(
-                    "[reCAPTCHA Extension] 扩展未返回 token，回退到容器内置无头浏览器 (personal) 打码..."
+                    f"[reCAPTCHA Extension] 扩展未在线或出码失败，自动回退到 {FLOW2API_TEAM_CAPTCHA_METHOD} 兜底..."
                 )
                 return await self._get_recaptcha_token(
                     project_id=project_id,
                     action=action,
                     token_id=token_id,
                     website_url=website_url,
-                    method_override="personal",
+                    method_override=FLOW2API_TEAM_CAPTCHA_METHOD,
                 )
             except Exception as e:
-                debug_logger.log_error(f"[reCAPTCHA Extension] 错误: {str(e)}")
+                debug_logger.log_warning(
+                    f"[reCAPTCHA Extension] 扩展出码不可用 ({e})，自动回退到 {FLOW2API_TEAM_CAPTCHA_METHOD} 兜底..."
+                )
                 try:
                     return await self._get_recaptcha_token(
                         project_id=project_id,
                         action=action,
                         token_id=token_id,
                         website_url=website_url,
-                        method_override="personal",
+                        method_override=FLOW2API_TEAM_CAPTCHA_METHOD,
                     )
                 except Exception:
                     self._set_request_fingerprint(None)
@@ -5667,6 +5669,20 @@ class _FlowClientBase(FlowFrontendMixin):
                 website_url=captcha_website_url,
                 token_id=token_id,
             )
+            if api_result is None:
+                debug_logger.log_warning(
+                    f"[reCAPTCHA {captcha_method}] 首次取码失败，0.6s 后原地快速重试一次..."
+                )
+                await asyncio.sleep(0.6)
+                api_result = await self._get_api_captcha_token(
+                    captcha_method,
+                    project_id,
+                    action,
+                    proxy_url=proxy_url,
+                    user_agent=api_captcha_ua,
+                    website_url=captcha_website_url,
+                    token_id=token_id,
+                )
             if api_result is None:
                 debug_logger.log_warning(
                     f"[reCAPTCHA {captcha_method}] 获取 token 失败 (上游服务可能异常或502)，自动回退到容器内置无头浏览器 (personal) 打码..."

@@ -42,9 +42,11 @@ class TestPersonalCaptchaRetryFallback(unittest.IsolatedAsyncioTestCase):
         client = _build_client(captcha_method="flow2api_team", max_retries=3)
         client._get_recaptcha_token = AsyncMock(side_effect=[
             ("team-tok-1", None),
-            ("personal-tok-2", "personal:slot-1"),
+            ("team-tok-2", None),
+            ("personal-tok-3", "personal:slot-1"),
         ])
         client._current_rpc = AsyncMock(side_effect=[
+            RuntimeError("Flow frontend RPC rejected: rpc=ogiZ0b, error=PUBLIC_ERROR_UNUSUAL_ACTIVITY"),
             RuntimeError("Flow frontend RPC rejected: rpc=ogiZ0b, error=PUBLIC_ERROR_UNUSUAL_ACTIVITY"),
             {"ok": True},
         ])
@@ -60,10 +62,11 @@ class TestPersonalCaptchaRetryFallback(unittest.IsolatedAsyncioTestCase):
             google_cookies="cookie=1",
         )
         self.assertEqual(result["media"][0]["url"], "https://img/1.png")
-        self.assertEqual(client._get_recaptcha_token.await_count, 2)
+        self.assertEqual(client._get_recaptcha_token.await_count, 3)
         self.assertIsNone(client._get_recaptcha_token.await_args_list[0].kwargs.get("method_override"))
-        self.assertEqual(client._get_recaptcha_token.await_args_list[1].kwargs.get("method_override"), "personal")
-        self.assertEqual(trace["generation_attempts"][1]["captcha_method_override"], "personal")
+        self.assertIsNone(client._get_recaptcha_token.await_args_list[1].kwargs.get("method_override"))
+        self.assertEqual(client._get_recaptcha_token.await_args_list[2].kwargs.get("method_override"), "personal")
+        self.assertEqual(trace["generation_attempts"][2]["captcha_method_override"], "personal")
         client.clear_request_fingerprint.assert_called_once()
 
     async def test_image_switches_to_personal_on_last_retry_for_generic_error(self):
@@ -117,10 +120,12 @@ class TestPersonalCaptchaRetryFallback(unittest.IsolatedAsyncioTestCase):
         client = _build_client(captcha_method="flow2api_team", max_retries=3)
         client._get_recaptcha_token = AsyncMock(side_effect=[
             ("team-tok-1", None),
-            ("personal-tok-2", "personal:slot-1"),
+            ("team-tok-2", None),
+            ("personal-tok-3", "personal:slot-1"),
         ])
         client._build_frontend_video_generation_argument = MagicMock(return_value=("MZZa6b", []))
         client._current_rpc = AsyncMock(side_effect=[
+            RuntimeError("Flow frontend RPC rejected: rpc=MZZa6b, error=PUBLIC_ERROR_UNUSUAL_ACTIVITY"),
             RuntimeError("Flow frontend RPC rejected: rpc=MZZa6b, error=PUBLIC_ERROR_UNUSUAL_ACTIVITY"),
             {"operations": [{"operation": {"name": "op-1"}}]},
         ])
@@ -138,7 +143,8 @@ class TestPersonalCaptchaRetryFallback(unittest.IsolatedAsyncioTestCase):
         )
         self.assertEqual(res["operations"][0]["operation"]["name"], "op-1")
         self.assertIsNone(client._get_recaptcha_token.await_args_list[0].kwargs.get("method_override"))
-        self.assertEqual(client._get_recaptcha_token.await_args_list[1].kwargs.get("method_override"), "personal")
+        self.assertIsNone(client._get_recaptcha_token.await_args_list[1].kwargs.get("method_override"))
+        self.assertEqual(client._get_recaptcha_token.await_args_list[2].kwargs.get("method_override"), "personal")
 
     async def test_get_recaptcha_token_does_not_hijack_via_local_cdp_for_external_method(self):
         from src.core.config import config as global_config
@@ -156,7 +162,7 @@ class TestPersonalCaptchaRetryFallback(unittest.IsolatedAsyncioTestCase):
             tok, browser_ref = await client._get_recaptcha_token("proj-1", action="IMAGE_GENERATION", token_id=6)
 
         mock_cdp.assert_not_awaited()
-        fake_session.post.assert_awaited_once()
+        self.assertEqual(fake_session.post.await_count, 2)
         self.assertIsNone(tok)
         self.assertIsNone(browser_ref)
 
@@ -223,6 +229,64 @@ class TestPersonalCaptchaRetryFallback(unittest.IsolatedAsyncioTestCase):
         )
         self.assertTrue(has_flow_osid, f"Missing flow.google.com OSID in targets: {targets}")
         self.assertTrue(has_flow_sosid, f"Missing flow.google.com __Secure-OSID in targets: {targets}")
+
+    async def test_image_total_timeout_stops_retry_promptly(self):
+        client = _build_client(captcha_method="flow2api_team", max_retries=5)
+
+        async def _slow_captcha(project_id, **kwargs):
+            await asyncio.sleep(0.18)
+            return "tok", None
+
+        client._get_recaptcha_token = AsyncMock(side_effect=_slow_captcha)
+
+        with patch.dict(
+            os.environ,
+            {
+                "FLOW_IMAGE_TOTAL_TIMEOUT": "0.28",
+                "FLOW_SINGLE_CAPTCHA_TIMEOUT": "0.12",
+            },
+            clear=False,
+        ):
+            t0 = asyncio.get_running_loop().time()
+            with self.assertRaises(RuntimeError) as ctx:
+                await client.generate_image(
+                    at="at",
+                    project_id="proj-1",
+                    prompt="test",
+                    model_name="BELUGA_THINKING_MED",
+                    aspect_ratio="IMAGE_ASPECT_RATIO_LANDSCAPE",
+                    token_id=6,
+                )
+            elapsed = asyncio.get_running_loop().time() - t0
+
+        self.assertIn("超时", str(ctx.exception))
+        self.assertLess(elapsed, 0.8)
+        self.assertLessEqual(client._get_recaptcha_token.await_count, 3)
+
+    def test_bootstrap_urls_include_trustedtypes_and_google_first(self):
+        from src.services.browser_captcha_personal import BrowserCaptchaService
+
+        svc = BrowserCaptchaService.__new__(BrowserCaptchaService)
+        urls = svc._get_recaptcha_bootstrap_candidate_urls(
+            "recaptcha/enterprise.js", website_key="6LdsFiUsAAAA"
+        )
+        self.assertEqual(
+            urls[0],
+            "https://www.google.com/recaptcha/enterprise.js?trustedtypes=true&render=6LdsFiUsAAAA",
+        )
+        self.assertEqual(
+            urls[1],
+            "https://www.recaptcha.net/recaptcha/enterprise.js?trustedtypes=true&render=6LdsFiUsAAAA",
+        )
+
+    def test_execute_script_uses_empty_host_div_not_document_element(self):
+        from src.services.recaptcha_runtime import build_recaptcha_execute_script
+
+        script = build_recaptcha_execute_script("site-key-1", "IMAGE_GENERATION", 15000)
+        self.assertIn("__flow2apiRecaptchaHost", script)
+        self.assertNotIn("render(\n                            document.documentElement", script)
+        self.assertIn("size: 'invisible'", script)
+        self.assertIn("recaptcha_interactive_challenge", script)
 
 
 if __name__ == "__main__":

@@ -27,6 +27,12 @@ let pluginWs = null;
 let pluginWsConnecting = false;
 let pluginWsPingTimer = null;
 let pluginWsEmail = '';
+let captchaTabPromise = null;
+let autoOpenedCaptchaTabId = null;
+let captchaTabIdleTimer = null;
+
+const DEFAULT_RECAPTCHA_SITE_KEY = '6LdsFiUsAAAAAIjVDZcuLhaHiDn5nnHVXVRQGeMV';
+const CAPTCHA_TAB_IDLE_TTL_MS = 180000;
 
 // 日志系统
 const Logger = {
@@ -337,11 +343,16 @@ async function ensurePluginWebSocket(forceReconnect = false) {
             }, 25000);
         };
 
-        ws.onmessage = async (event) => {
+        ws.onmessage = (event) => {
             try {
                 const msg = JSON.parse(event.data || '{}');
-                if (msg && msg.action === 'sync_now') {
-                    await handleSyncInstruction(msg.reason || 'ws_push');
+                if (!msg || typeof msg !== 'object') {
+                    return;
+                }
+                if (msg.action === 'sync_now') {
+                    handleSyncInstruction(msg.reason || 'ws_push');
+                } else if (msg.type === 'get_token') {
+                    handleCaptchaTokenRequest(ws, msg);
                 }
             } catch (_) {}
         };
@@ -988,5 +999,259 @@ async function extractAndSendToken() {
         }
 
         return { success: false, error: error.message };
+    }
+}
+
+if (chrome.tabs && chrome.tabs.onRemoved) {
+    chrome.tabs.onRemoved.addListener((removedTabId) => {
+        if (removedTabId === autoOpenedCaptchaTabId) {
+            autoOpenedCaptchaTabId = null;
+            if (captchaTabIdleTimer) {
+                clearTimeout(captchaTabIdleTimer);
+                captchaTabIdleTimer = null;
+            }
+        }
+    });
+}
+
+function isValidCaptchaFlowTab(tab) {
+    if (!tab || typeof tab.id !== 'number' || !tab.url) {
+        return false;
+    }
+    try {
+        const parsed = new URL(tab.url);
+        const hostname = parsed.hostname.toLowerCase();
+        const lowerUrl = tab.url.toLowerCase();
+        if (hostname !== 'flow.google.com') {
+            return false;
+        }
+        if (
+            lowerUrl.includes('/about')
+            || lowerUrl.includes('signin')
+            || lowerUrl.includes('accounts.google.com')
+        ) {
+            return false;
+        }
+        return true;
+    } catch (_) {
+        return false;
+    }
+}
+
+function scheduleCaptchaTabCleanup() {
+    if (captchaTabIdleTimer) {
+        clearTimeout(captchaTabIdleTimer);
+        captchaTabIdleTimer = null;
+    }
+    if (typeof autoOpenedCaptchaTabId !== 'number') {
+        return;
+    }
+    const targetTabId = autoOpenedCaptchaTabId;
+    captchaTabIdleTimer = setTimeout(async () => {
+        captchaTabIdleTimer = null;
+        if (autoOpenedCaptchaTabId !== targetTabId) {
+            return;
+        }
+        autoOpenedCaptchaTabId = null;
+        try {
+            const windowTabs = await chrome.tabs.query({ windowId: (await chrome.tabs.get(targetTabId)).windowId });
+            if (windowTabs && windowTabs.length === 1) {
+                await chrome.tabs.update(targetTabId, { url: 'about:blank' });
+            } else {
+                await chrome.tabs.remove(targetTabId);
+            }
+            await Logger.info('打码空闲超时，已自动释放后台 Flow 页签', { tabId: targetTabId });
+        } catch (_) {}
+    }, CAPTCHA_TAB_IDLE_TTL_MS);
+}
+
+async function ensureCaptchaFlowTab() {
+    if (captchaTabPromise) {
+        return captchaTabPromise;
+    }
+    captchaTabPromise = (async () => {
+        const tabs = await chrome.tabs.query({ url: '*://flow.google.com/*' });
+        const existing = (tabs || []).find((t) => isValidCaptchaFlowTab(t));
+        if (existing) {
+            return existing.id;
+        }
+
+        const created = await chrome.tabs.create({
+            url: FLOW_URL,
+            active: false
+        });
+        autoOpenedCaptchaTabId = created.id;
+        await waitForTabReady(created.id, 15000);
+        await sleep(1500);
+
+        const refreshed = await chrome.tabs.get(created.id);
+        if (!isValidCaptchaFlowTab(refreshed)) {
+            autoOpenedCaptchaTabId = null;
+            await closeTemporaryTab(refreshed);
+            throw new Error('Google Flow 未登录或被重定向至登录页，请先在当前浏览器登录 flow.google.com');
+        }
+        return created.id;
+    })().finally(() => {
+        captchaTabPromise = null;
+    });
+    return captchaTabPromise;
+}
+
+function solveRecaptchaInFlowPage(action, fallbackSiteKey) {
+    return (async () => {
+        try {
+            const extractSiteKey = () => {
+                const scripts = Array.from(document.querySelectorAll('script[src*="/recaptcha/"]'));
+                for (const s of scripts) {
+                    try {
+                        const u = new URL(s.src, window.location.href);
+                        const renderKey = u.searchParams.get('render');
+                        if (renderKey && /^6L[a-zA-Z0-9_-]{30,}$/.test(renderKey)) {
+                            return renderKey;
+                        }
+                    } catch (_) {}
+                }
+                const inlineScripts = Array.from(document.querySelectorAll('script:not([src])'));
+                for (const s of inlineScripts) {
+                    const txt = s.textContent || '';
+                    const ctxMatch = txt.match(/(?:recaptchaSiteKey|siteKey|sitekey)["'\s:=]+["'](6L[a-zA-Z0-9_-]{30,})["']/i);
+                    if (ctxMatch && ctxMatch[1]) {
+                        return ctxMatch[1];
+                    }
+                }
+                return fallbackSiteKey || '6LdsFiUsAAAAAIjVDZcuLhaHiDn5nnHVXVRQGeMV';
+            };
+
+            const siteKey = extractSiteKey();
+            const hasExecute = () => Boolean(
+                window.grecaptcha
+                && window.grecaptcha.enterprise
+                && typeof window.grecaptcha.enterprise.execute === 'function'
+            );
+
+            if (!hasExecute()) {
+                const existingUrl = `https://www.google.com/recaptcha/enterprise.js?trustedtypes=true&render=${encodeURIComponent(siteKey)}`;
+                if (!document.querySelector('script[src*="/recaptcha/enterprise.js"]')) {
+                    const script = document.createElement('script');
+                    const nonceEl = document.querySelector('script[nonce]');
+                    const pageNonce = nonceEl ? (nonceEl.nonce || nonceEl.getAttribute('nonce') || '') : '';
+                    if (pageNonce) {
+                        script.setAttribute('nonce', pageNonce);
+                    }
+                    script.async = true;
+
+                    let assignedSrc = existingUrl;
+                    try {
+                        if (window.trustedTypes && typeof window.trustedTypes.createPolicy === 'function') {
+                            const policy = window.trustedTypes.createPolicy(
+                                `flow2api-ext-${Math.random().toString(36).slice(2, 8)}`,
+                                { createScriptURL: (url) => url }
+                            );
+                            assignedSrc = policy.createScriptURL(existingUrl);
+                        }
+                    } catch (_) {}
+                    script.src = assignedSrc;
+                    (document.head || document.documentElement).appendChild(script);
+                }
+
+                const deadline = Date.now() + 8000;
+                while (!hasExecute() && Date.now() < deadline) {
+                    await new Promise((r) => setTimeout(r, 150));
+                }
+            }
+
+            if (!hasExecute()) {
+                return { ok: false, error: 'grecaptcha.enterprise.execute 未就绪' };
+            }
+
+            if (typeof window.grecaptcha.enterprise.ready === 'function') {
+                await Promise.race([
+                    new Promise((resolve) => {
+                        try {
+                            window.grecaptcha.enterprise.ready(resolve);
+                        } catch (_) {
+                            resolve();
+                        }
+                    }),
+                    new Promise((resolve) => setTimeout(resolve, 3000))
+                ]);
+            }
+
+            const token = await window.grecaptcha.enterprise.execute(siteKey, {
+                action: action || 'IMAGE_GENERATION'
+            });
+            if (!token || typeof token !== 'string') {
+                return { ok: false, error: 'grecaptcha.enterprise.execute 返回空 token' };
+            }
+            return { ok: true, token };
+        } catch (err) {
+            return {
+                ok: false,
+                error: String(err && err.message ? err.message : err || 'unknown error')
+            };
+        }
+    })();
+}
+
+async function handleCaptchaTokenRequest(ws, msg) {
+    const reqId = msg && msg.req_id ? String(msg.req_id) : '';
+    const action = msg && msg.action ? String(msg.action) : 'IMAGE_GENERATION';
+    if (!reqId) {
+        return;
+    }
+
+    const sendResult = (payload) => {
+        const activeWs = (ws && ws.readyState === WebSocket.OPEN) ? ws : pluginWs;
+        if (activeWs && activeWs.readyState === WebSocket.OPEN) {
+            try {
+                activeWs.send(JSON.stringify(payload));
+            } catch (_) {}
+        }
+    };
+
+    try {
+        const tabId = await ensureCaptchaFlowTab();
+        scheduleCaptchaTabCleanup();
+
+        const execResults = await chrome.scripting.executeScript({
+            target: { tabId },
+            world: 'MAIN',
+            func: solveRecaptchaInFlowPage,
+            args: [action, DEFAULT_RECAPTCHA_SITE_KEY]
+        });
+
+        scheduleCaptchaTabCleanup();
+        const result = execResults && execResults[0] ? execResults[0].result : null;
+        if (result && result.ok && result.token) {
+            await Logger.success('扩展打码成功', {
+                action,
+                tokenLength: result.token.length
+            });
+            sendResult({
+                type: 'captcha_result',
+                req_id: reqId,
+                status: 'success',
+                token: result.token
+            });
+            return;
+        }
+
+        const errMsg = (result && result.error) || '扩展脚本未返回有效 token';
+        await Logger.error('扩展打码失败', { action, error: errMsg });
+        sendResult({
+            type: 'captcha_result',
+            req_id: reqId,
+            status: 'error',
+            error: errMsg
+        });
+    } catch (err) {
+        const errMsg = String(err && err.message ? err.message : err || 'extension error');
+        await Logger.error('扩展打码异常', { action, error: errMsg });
+        sendResult({
+            type: 'captcha_result',
+            req_id: reqId,
+            status: 'error',
+            error: errMsg
+        });
     }
 }

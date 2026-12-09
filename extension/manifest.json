@@ -1,14 +1,15 @@
 {
   "manifest_version": 3,
   "name": "Flow2API Token Updater",
-  "version": "1.3.5",
-  "description": "自动提取Google Flow登录Cookie并更新到Flow2API系统 (支持双向联动同步与自动释放硬件)",
+  "version": "1.4.0",
+  "description": "自动提取Google Flow登录Cookie并支持真实浏览器扩展打码 (双向联动与自动释放硬件)",
   "permissions": [
     "cookies",
     "alarms",
     "storage",
     "tabs",
-    "notifications"
+    "notifications",
+    "scripting"
   ],
   "host_permissions": [
     "http://google.com/*",

@@ -41,7 +41,7 @@ class ExtensionCaptchaService:
         await websocket.accept()
         conn = ExtensionConnection(
             websocket=websocket,
-            route_key=(websocket.query_params.get("route_key") or "").strip(),
+            route_key=(websocket.query_params.get("route_key") or "").strip().lower(),
             client_label=(websocket.query_params.get("client_label") or "").strip(),
         )
         self.active_connections.append(conn)
@@ -49,6 +49,41 @@ class ExtensionCaptchaService:
             f"[Extension Captcha] Client connected. Total: {len(self.active_connections)}, "
             f"route_key={conn.route_key or '-'}, label={conn.client_label or '-'}"
         )
+
+    def register_existing_connection(
+        self,
+        websocket: WebSocket,
+        route_key: str = "",
+        client_label: str = "",
+    ):
+        """Register or update an already-accepted WebSocket connection (e.g. /api/plugin/ws)."""
+        normalized_route = (route_key or "").strip().lower()
+        normalized_label = (client_label or "").strip()
+        existing = self._find_connection(websocket)
+        if existing is not None:
+            if normalized_route:
+                existing.route_key = normalized_route
+            if normalized_label:
+                existing.client_label = normalized_label
+            debug_logger.log_info(
+                f"[Extension Captcha] Updated existing WS route: route_key={existing.route_key or '-'}, "
+                f"label={existing.client_label or '-'}, total={len(self.active_connections)}"
+            )
+            return
+
+        conn = ExtensionConnection(
+            websocket=websocket,
+            route_key=normalized_route,
+            client_label=normalized_label,
+        )
+        self.active_connections.append(conn)
+        debug_logger.log_info(
+            f"[Extension Captcha] Registered plugin WS for captcha. Total: {len(self.active_connections)}, "
+            f"route_key={conn.route_key or '-'}, label={conn.client_label or '-'}"
+        )
+
+    def has_any_connection(self) -> bool:
+        return bool(self.active_connections)
 
     def disconnect(self, websocket: WebSocket):
         for conn in list(self.active_connections):
@@ -66,21 +101,32 @@ class ExtensionCaptchaService:
                 return conn
         return None
 
-    def _select_connection(self, route_key: str) -> Optional[ExtensionConnection]:
-        normalized_key = (route_key or "").strip()
+    def _select_connection(
+        self,
+        route_key: str,
+        email: str = "",
+    ) -> tuple[Optional[ExtensionConnection], bool]:
+        if not self.active_connections:
+            return None, False
+
+        normalized_key = (route_key or "").strip().lower()
         if normalized_key:
             for conn in self.active_connections:
-                if conn.route_key == normalized_key:
-                    return conn
-            return None
-        # Empty token routes are only allowed to use an empty extension route.
-        # A keyed route such as "9223" belongs to a specific browser/account
-        # and must never be borrowed by another token just because it is the
-        # only extension online.
+                if (conn.route_key or "").strip().lower() == normalized_key:
+                    return conn, False
+
+        normalized_email = (email or "").strip().lower()
+        if normalized_email:
+            for conn in self.active_connections:
+                if (conn.route_key or "").strip().lower() == normalized_email:
+                    return conn, False
+
         for conn in self.active_connections:
-            if not conn.route_key:
-                return conn
-        return None
+            if not (conn.route_key or "").strip():
+                return conn, bool(normalized_key or normalized_email)
+
+        # Fallback: borrow any online extension connection so single offline machine won't block others.
+        return self.active_connections[0], True
 
     def _describe_routes(self) -> str:
         labels = []
@@ -100,27 +146,35 @@ class ExtensionCaptchaService:
         except Exception:
             pass
 
-    async def _resolve_route_key(self, token_id: Optional[int]) -> str:
+    async def _resolve_token_route_targets(self, token_id: Optional[int]) -> tuple[str, str]:
         if not token_id or not self.db:
-            return ""
+            return "", ""
         try:
             token = await self.db.get_token(token_id)
-            if token and token.extension_route_key:
-                return token.extension_route_key.strip()
+            if token:
+                explicit_route = (getattr(token, "extension_route_key", None) or "").strip().lower()
+                email = (getattr(token, "email", None) or "").strip().lower()
+                return explicit_route, email
         except Exception as e:
             debug_logger.log_warning(
-                f"[Extension Captcha] Failed to resolve route key for token {token_id}: {e}"
+                f"[Extension Captcha] Failed to resolve route targets for token {token_id}: {e}"
             )
-        return ""
+        return "", ""
 
-    def _has_connection_for_route_key(self, route_key: str) -> bool:
-        return self._select_connection(route_key) is not None
+    async def _resolve_route_key(self, token_id: Optional[int]) -> str:
+        explicit_route, email = await self._resolve_token_route_targets(token_id)
+        return explicit_route or email
+
+    def _has_connection_for_route_key(self, route_key: str, email: str = "") -> bool:
+        conn, _ = self._select_connection(route_key, email=email)
+        return conn is not None
 
     async def has_connection_for_token(
         self, token_id: Optional[int]
     ) -> tuple[bool, str]:
-        route_key = await self._resolve_route_key(token_id)
-        return self._has_connection_for_route_key(route_key), route_key
+        explicit_route, email = await self._resolve_token_route_targets(token_id)
+        conn, _ = self._select_connection(explicit_route, email=email)
+        return conn is not None, (explicit_route or email)
 
     async def handle_message(self, websocket: WebSocket, data: str):
         try:
@@ -132,7 +186,7 @@ class ExtensionCaptchaService:
                 if conn:
                     conn.route_key = (
                         payload.get("route_key") or conn.route_key or ""
-                    ).strip()
+                    ).strip().lower()
                     conn.client_label = (
                         payload.get("client_label") or conn.client_label or ""
                     ).strip()
@@ -174,19 +228,18 @@ class ExtensionCaptchaService:
             debug_logger.log_warning(
                 "[Extension Captcha] No active extension connections available."
             )
-            raise RuntimeError(
-                "Chrome Extension not connected or Google Labs tab not open."
-            )
+            raise RuntimeError("No active extension connections available")
 
-        route_key = await self._resolve_route_key(token_id)
-        conn = self._select_connection(route_key)
+        explicit_route, email = await self._resolve_token_route_targets(token_id)
+        conn, used_shared_fallback = self._select_connection(explicit_route, email=email)
         if conn is None:
             available = self._describe_routes() or "none"
             raise RuntimeError(
-                f"No Chrome Extension connection matches token_id={token_id} route_key='{route_key}'. "
-                f"Available route keys: {available}"
+                f"No Chrome Extension connection matches token_id={token_id} "
+                f"route_key='{explicit_route or email}'. Available route keys: {available}"
             )
 
+        selected_route = conn.route_key or explicit_route or email
         req_id = f"req_{uuid.uuid4().hex}"
         future = asyncio.get_running_loop().create_future()
         self.pending_requests[req_id] = (future, conn.websocket)
@@ -196,14 +249,22 @@ class ExtensionCaptchaService:
             "req_id": req_id,
             "action": action,
             "project_id": project_id,
-            "route_key": route_key,
+            "route_key": selected_route,
         }
 
         try:
-            debug_logger.log_info(
-                f"[Extension Captcha] Dispatching token request via route_key={route_key or '-'}, "
-                f"label={conn.client_label or '-'}, project_id={project_id}, action={action}"
-            )
+            if used_shared_fallback:
+                debug_logger.log_info(
+                    f"[Extension Captcha] token_id={token_id} ({explicit_route or email or '-'}) "
+                    f"未匹配到专属扩展，借用共享在线扩展连接: "
+                    f"conn_route={conn.route_key or '-'}, label={conn.client_label or '-'}, "
+                    f"project_id={project_id}, action={action}"
+                )
+            else:
+                debug_logger.log_info(
+                    f"[Extension Captcha] Dispatching token request via route_key={selected_route or '-'}, "
+                    f"label={conn.client_label or '-'}, project_id={project_id}, action={action}"
+                )
             await conn.websocket.send_text(json.dumps(request_data))
             result = await asyncio.wait_for(future, timeout=timeout)
 
