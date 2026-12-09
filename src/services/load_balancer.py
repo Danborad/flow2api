@@ -325,6 +325,8 @@ class LoadBalancer:
                 "token": token,
                 "inflight": inflight,
                 "remaining": remaining,
+                "tier_rank": get_paygate_tier_rank(token.user_paygate_tier),
+                "tier_label": get_paygate_tier_label(token.user_paygate_tier),
                 "needs_refresh": self.token_manager.needs_at_refresh(token),
                 "quota_cooldown": self._in_quota_cooldown(token.id, scope, token.credits),
                 "random": random.random()
@@ -339,10 +341,7 @@ class LoadBalancer:
             debug_logger.log_info(f"[LOAD_BALANCER] ❌ 没有可用的Token (图片生成={for_image_generation}, 视频生成={for_video_generation})")
             return None
 
-        # 最低 in-flight 优先；有并发上限时，剩余槽位更多的 token 优先；最后随机打散
-        # 若为 2K/4K 高清出图，优先选用账号等级更高（Ultra > Pro > Free）的 Token 以发挥最大原生能力
-        is_high_res_image = bool(for_image_generation and model and (model.endswith("-4k") or model.endswith("-2k")))
-
+        # 统一优先级：未冷却优先 > 账号等级（Ultra > Pro > Free，Free 仅最后兜底）> 无需刷新 > 低负载 > 高余量
         call_mode = config.call_logic_mode
         if call_mode == "polling":
             scenario = "default"
@@ -351,35 +350,39 @@ class LoadBalancer:
             elif for_video_generation:
                 scenario = "video"
 
+            primary_pool = [item for item in available_tokens if not item["quota_cooldown"]] or available_tokens
+            top_tier = max(item["tier_rank"] for item in primary_pool)
+            top_tier_pool = [item for item in primary_pool if item["tier_rank"] == top_tier]
+            ready_top_pool = [item for item in top_tier_pool if not item["needs_refresh"]] or top_tier_pool
+
             ordered_candidates = []
-            warm_candidates = [item for item in available_tokens if not item["quota_cooldown"]]
-            first_candidate = await self._select_round_robin(warm_candidates or available_tokens, scenario)
+            first_candidate = await self._select_round_robin(ready_top_pool, scenario)
             if first_candidate is not None:
                 ordered_candidates.append(first_candidate)
                 ordered_candidates.extend(
-                    item for item in sorted(available_tokens, key=lambda item: item["token"].id or 0)
-                    if item["token"].id != first_candidate["token"].id
+                    sorted(
+                        (item for item in available_tokens if item["token"].id != first_candidate["token"].id),
+                        key=lambda item: (
+                            1 if item["quota_cooldown"] else 0,
+                            -item["tier_rank"],
+                            1 if item["needs_refresh"] else 0,
+                            item["token"].id or 0,
+                        ),
+                    )
                 )
             available_tokens = ordered_candidates
         else:
             available_tokens.sort(
                 key=lambda item: (
+                    1 if item["quota_cooldown"] else 0,
+                    -item["tier_rank"],
                     1 if item["needs_refresh"] else 0,
-                    -get_paygate_tier_rank(item["token"].user_paygate_tier) if is_high_res_image else 0,
                     item["inflight"],
                     0 if item["remaining"] is None else 1,
                     -(item["remaining"] or 0),
-                    item["random"]
+                    item["random"],
                 )
             )
-
-        ready_candidates = [item for item in available_tokens if not item["needs_refresh"]]
-        refresh_candidates = [item for item in available_tokens if item["needs_refresh"]]
-        if ready_candidates and refresh_candidates:
-            available_tokens = ready_candidates + refresh_candidates
-
-        # 冷却仅降优先级，全部账号冷却时仍保留可用候选；本次失败账号由 exclude_token_ids 排除。
-        available_tokens.sort(key=lambda item: item["quota_cooldown"])
 
         debug_logger.log_info("[LOAD_BALANCER] 候选Token负载:")
         for item in available_tokens:
@@ -387,7 +390,7 @@ class LoadBalancer:
             remaining = "unlimited" if item["remaining"] is None else item["remaining"]
             debug_logger.log_info(
                 f"[LOAD_BALANCER]   - Token {token.id} ({token.email}) "
-                f"inflight={item['inflight']}, remaining={remaining}, "
+                f"tier={item['tier_label']}, inflight={item['inflight']}, remaining={remaining}, "
                 f"needs_refresh={item['needs_refresh']}, cooldown={item['quota_cooldown']}, credits={token.credits}"
             )
 
@@ -410,7 +413,7 @@ class LoadBalancer:
 
             debug_logger.log_info(
                 f"[LOAD_BALANCER] ✅ 已选择Token {token.id} ({token.email}) - "
-                f"余额: {token.credits}, inflight={item['inflight']}"
+                f"tier={item['tier_label']}, 余额: {token.credits}, inflight={item['inflight']}"
             )
             return token
 

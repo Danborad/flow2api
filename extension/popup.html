@@ -147,6 +147,32 @@
         .info-section strong {
             color: #333;
         }
+        .token-input-wrap {
+            position: relative;
+            display: flex;
+            align-items: center;
+        }
+        .token-input-wrap input {
+            padding-right: 38px;
+        }
+        .token-toggle-btn {
+            position: absolute;
+            right: 4px;
+            flex: none;
+            width: 30px;
+            height: 30px;
+            padding: 0;
+            display: inline-flex;
+            align-items: center;
+            justify-content: center;
+            background: transparent;
+            color: #5f6368;
+            border-radius: 4px;
+        }
+        .token-toggle-btn:hover {
+            background: #f1f3f4;
+            color: #1a73e8;
+        }
     </style>
 </head>
 <body>
@@ -161,8 +187,22 @@
 
     <div class="form-group">
         <label for="connectionToken">连接Token</label>
-        <input type="password" id="connectionToken" placeholder="输入连接Token" autocomplete="off">
-        <div class="hint">仅保存在当前浏览器，不会通过Chrome同步</div>
+        <div class="token-input-wrap">
+            <input type="password" id="connectionToken" placeholder="输入连接Token" autocomplete="off">
+            <button type="button" id="toggleTokenVisibilityBtn" class="token-toggle-btn" title="显示连接Token" aria-label="显示连接Token">
+                <svg id="eyeOpenIcon" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                    <path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"></path>
+                    <circle cx="12" cy="12" r="3"></circle>
+                </svg>
+                <svg id="eyeClosedIcon" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="display:none;">
+                    <path d="M17.94 17.94A10.07 10.07 0 0 1 12 20c-7 0-11-8-11-8a18.45 18.45 0 0 1 5.06-5.94"></path>
+                    <path d="M9.9 4.24A9.12 9.12 0 0 1 12 4c7 0 11 8 11 8a18.5 18.5 0 0 1-2.16 3.19"></path>
+                    <path d="M14.12 14.12a3 3 0 1 1-4.24-4.24"></path>
+                    <line x1="1" y1="1" x2="23" y2="23"></line>
+                </svg>
+            </button>
+        </div>
+        <div class="hint">从Flow2API管理后台「插件配置 → 连接凭证 Token」复制，仅保存在当前浏览器</div>
     </div>
 
     <div class="form-group">

@@ -168,32 +168,104 @@ class FlowFrontendMixin:
             "IMAGE_ASPECT_RATIO_SQUARE": 1,
             "SQUARE": 1,
             "1:1": 1,
+            "1_1": 1,
             "IMAGE_ASPECT_RATIO_PORTRAIT": 2,
             "PORTRAIT": 2,
+            "IMAGE_ASPECT_RATIO_9_16": 2,
             "9:16": 2,
+            "9_16": 2,
             "IMAGE_ASPECT_RATIO_16_9": 3,
             "IMAGE_ASPECT_RATIO_LANDSCAPE": 3,
             "LANDSCAPE": 3,
             "16:9": 3,
+            "16_9": 3,
             "IMAGE_ASPECT_RATIO_PORTRAIT_THREE_FOUR": 4,
             "IMAGE_ASPECT_RATIO_THREE_FOUR": 4,
             "PORTRAIT_THREE_FOUR": 4,
             "PORTRAIT_3_4": 4,
             "THREE_FOUR": 4,
             "3:4": 4,
+            "3_4": 4,
             "IMAGE_ASPECT_RATIO_LANDSCAPE_FOUR_THREE": 5,
             "IMAGE_ASPECT_RATIO_FOUR_THREE": 5,
             "LANDSCAPE_FOUR_THREE": 5,
             "LANDSCAPE_4_3": 5,
             "FOUR_THREE": 5,
             "4:3": 5,
+            "4_3": 5,
+            "IMAGE_ASPECT_RATIO_PORTRAIT_TWO_THREE": 6,
+            "IMAGE_ASPECT_RATIO_TWO_THREE": 6,
+            "PORTRAIT_TWO_THREE": 6,
+            "PORTRAIT_2_3": 6,
+            "TWO_THREE": 6,
+            "2:3": 6,
+            "2_3": 6,
+            "IMAGE_ASPECT_RATIO_LANDSCAPE_THREE_TWO": 7,
+            "IMAGE_ASPECT_RATIO_THREE_TWO": 7,
+            "LANDSCAPE_THREE_TWO": 7,
+            "LANDSCAPE_3_2": 7,
+            "THREE_TWO": 7,
+            "3:2": 7,
+            "3_2": 7,
+            "IMAGE_ASPECT_RATIO_PORTRAIT_FOUR_FIVE": 8,
+            "IMAGE_ASPECT_RATIO_FOUR_FIVE": 8,
+            "PORTRAIT_FOUR_FIVE": 8,
+            "PORTRAIT_4_5": 8,
+            "FOUR_FIVE": 8,
+            "4:5": 8,
+            "4_5": 8,
+            "IMAGE_ASPECT_RATIO_LANDSCAPE_FIVE_FOUR": 9,
+            "IMAGE_ASPECT_RATIO_FIVE_FOUR": 9,
+            "LANDSCAPE_FIVE_FOUR": 9,
+            "LANDSCAPE_5_4": 9,
+            "FIVE_FOUR": 9,
+            "5:4": 9,
+            "5_4": 9,
+            "IMAGE_ASPECT_RATIO_ULTRAWIDE": 10,
+            "IMAGE_ASPECT_RATIO_21_9": 10,
+            "IMAGE_ASPECT_RATIO_TWENTY_ONE_NINE": 10,
+            "ULTRAWIDE": 10,
+            "TWENTY_ONE_NINE": 10,
+            "21:9": 10,
+            "21_9": 10,
+            "IMAGE_ASPECT_RATIO_PORTRAIT_ONE_FOUR": 11,
+            "IMAGE_ASPECT_RATIO_ONE_FOUR": 11,
+            "PORTRAIT_ONE_FOUR": 11,
+            "PORTRAIT_1_4": 11,
+            "ONE_FOUR": 11,
+            "1:4": 11,
+            "1_4": 11,
+            "IMAGE_ASPECT_RATIO_LANDSCAPE_FOUR_ONE": 12,
+            "IMAGE_ASPECT_RATIO_FOUR_ONE": 12,
+            "LANDSCAPE_FOUR_ONE": 12,
+            "LANDSCAPE_4_1": 12,
+            "FOUR_ONE": 12,
+            "4:1": 12,
+            "4_1": 12,
+            "IMAGE_ASPECT_RATIO_PORTRAIT_ONE_EIGHT": 13,
+            "IMAGE_ASPECT_RATIO_ONE_EIGHT": 13,
+            "PORTRAIT_ONE_EIGHT": 13,
+            "PORTRAIT_1_8": 13,
+            "ONE_EIGHT": 13,
+            "1:8": 13,
+            "1_8": 13,
+            "IMAGE_ASPECT_RATIO_LANDSCAPE_EIGHT_ONE": 14,
+            "IMAGE_ASPECT_RATIO_EIGHT_ONE": 14,
+            "LANDSCAPE_EIGHT_ONE": 14,
+            "LANDSCAPE_8_1": 14,
+            "EIGHT_ONE": 14,
+            "8:1": 14,
+            "8_1": 14,
         }
-        try:
-            return mapping[str(aspect_ratio or "").strip().upper()]
-        except KeyError as exc:
-            raise ValueError(
-                f"Unsupported Flow image aspect ratio: {aspect_ratio}"
-            ) from exc
+        key = str(aspect_ratio or "").strip().upper()
+        if key in mapping:
+            return mapping[key]
+        normalized_key = key.replace("-", "_")
+        if normalized_key in mapping:
+            return mapping[normalized_key]
+        raise ValueError(
+            f"Unsupported Flow image aspect ratio: {aspect_ratio}"
+        )
 
     @staticmethod
     def _frontend_project_context(
@@ -225,6 +297,7 @@ class FlowFrontendMixin:
         session_id: str,
         image_inputs: Optional[List[Dict[str, Any]]] = None,
         thinking_level: Optional[Union[str, int]] = None,
+        image_resolution: Optional[Union[str, int]] = None,
     ) -> List[Any]:
         reference_media_ids = [
             str(image_input.get("name") or image_input.get("mediaId") or "").strip()
@@ -253,16 +326,21 @@ class FlowFrontendMixin:
             4: 4,
         }
         tl_int = thinking_map.get(str(thinking_level).lower(), None) if thinking_level is not None else None
-        # 如果模型名称自带 THINKING 后缀，也自动解析为对应的 thinking level 并统一 model_name 为 BELUGA
-        if "THINKING_LOW" in model_name:
-            tl_int = tl_int or 2
-            model_name = "BELUGA"
-        elif "THINKING_MED" in model_name:
-            tl_int = tl_int or 3
-            model_name = "BELUGA"
-        elif "THINKING_HIGH" in model_name:
-            tl_int = tl_int or 4
-            model_name = "BELUGA"
+
+        # 原生分辨率映射 (_.JNb): 1=1k, 2=2k
+        resolution_map = {
+            "1k": 1,
+            "1": 1,
+            1: 1,
+            "2k": 2,
+            "2": 2,
+            2: 2,
+        }
+        res_int = (
+            resolution_map.get(str(image_resolution).strip().lower(), None)
+            if image_resolution is not None
+            else None
+        )
 
         request: List[Any] = [
             None,
@@ -282,6 +360,10 @@ class FlowFrontendMixin:
         ]
         if tl_int is not None:
             request.append(tl_int)
+        if res_int is not None:
+            while len(request) < 17:
+                request.append(None)
+            request.append(res_int)
 
         return [
             None,

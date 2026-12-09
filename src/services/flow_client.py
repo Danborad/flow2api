@@ -2,6 +2,7 @@
 
 import asyncio
 import json
+import os
 import contextvars
 import time
 import uuid
@@ -5341,24 +5342,6 @@ class _FlowClientBase(FlowFrontendMixin):
             - remote_browser 模式: browser_id 为远程 session_id
             - 其他模式: browser_id 为 None
         """
-        # 1. 优先尝试从本地/宿主机单个真实 Chrome CDP 极速出码 (0 秒延迟，100% 满分通过，图片/视频均支持)
-        try:
-            from .local_cdp_generator import mint_clean_recaptcha_via_local_cdp
-            cdp_bundle = await mint_clean_recaptcha_via_local_cdp(action=action)
-            if cdp_bundle and cdp_bundle.get("token"):
-                debug_logger.log_info(f"[reCAPTCHA] 成功通过宿主机 Chrome 共享实例极速取码 action={action} (token={len(cdp_bundle['token'])})")
-                cdp_ua = (cdp_bundle.get("user_agent") or "").strip()
-                if cdp_ua:
-                    self._set_request_fingerprint({
-                        "user_agent": cdp_ua,
-                        "proxy_url": None,
-                    })
-                else:
-                    self._set_request_fingerprint(None)
-                return cdp_bundle["token"], "cdp_shared"
-        except Exception as cdp_err:
-            debug_logger.log_warning(f"[reCAPTCHA] 宿主机 CDP 未就绪，按常规配置方式打码: {cdp_err}")
-
         if method_override:
             captcha_method = method_override
         elif action == "VIDEO_GENERATION":
@@ -5412,19 +5395,22 @@ class _FlowClientBase(FlowFrontendMixin):
                     self._set_request_fingerprint(None)
                     return None, None
 
-        # 内置浏览器打码 (nodriver / local cdp fallback)
+        # 内置浏览器打码 (nodriver / 可选 local cdp)
         if captcha_method == "personal":
             debug_logger.log_info(f"[reCAPTCHA] 使用 personal 模式")
-            # 优先尝试从本地/宿主机单个真实 Chrome CDP 极速出码 (0 秒延迟，100% 满分通过)
-            try:
-                from .local_cdp_generator import mint_clean_recaptcha_via_local_cdp
-                cdp_bundle = await mint_clean_recaptcha_via_local_cdp(action=action)
-                if cdp_bundle and cdp_bundle.get("token"):
-                    debug_logger.log_info(f"[reCAPTCHA Personal] 成功通过宿主机 Chrome 共享实例极速取码 (token={len(cdp_bundle['token'])})")
-                    self._set_request_fingerprint(None)
-                    return cdp_bundle["token"], "cdp_shared"
-            except Exception as cdp_err:
-                debug_logger.log_warning(f"[reCAPTCHA Personal] 宿主机 CDP 未就绪，回退到容器内置无头浏览器: {cdp_err}")
+            if os.getenv("FLOW_ENABLE_LOCAL_CDP", "").strip().lower() in {"1", "true", "yes", "on"}:
+                try:
+                    from .local_cdp_generator import mint_clean_recaptcha_via_local_cdp
+                    cdp_bundle = await asyncio.wait_for(
+                        mint_clean_recaptcha_via_local_cdp(action=action),
+                        timeout=15.0,
+                    )
+                    if cdp_bundle and cdp_bundle.get("token"):
+                        debug_logger.log_info(f"[reCAPTCHA Personal] 成功通过宿主机 Chrome 共享实例极速取码 (token={len(cdp_bundle['token'])})")
+                        self._set_request_fingerprint(None)
+                        return cdp_bundle["token"], "cdp_shared"
+                except Exception as cdp_err:
+                    debug_logger.log_warning(f"[reCAPTCHA Personal] 宿主机 CDP 未就绪，回退到容器内置无头浏览器: {cdp_err}")
 
             try:
                 from .browser_captcha_personal import BrowserCaptchaService

@@ -9,11 +9,44 @@ from __future__ import annotations
 
 import asyncio
 import json
+import time
 from typing import Any, Dict, List, Optional
 import urllib.request
 import websockets
 
 from ..core.logger import debug_logger
+
+
+def _http_json_sync(url: str, method: str = "GET", timeout: float = 1.5) -> Any:
+    req = urllib.request.Request(url, method=method)
+    with urllib.request.urlopen(req, timeout=timeout) as resp:
+        return json.loads(resp.read().decode("utf-8"))
+
+
+async def _http_json(url: str, method: str = "GET", timeout: float = 1.5) -> Any:
+    return await asyncio.to_thread(_http_json_sync, url, method, timeout)
+
+
+async def _cdp_call(
+    ws: Any,
+    msg_id: int,
+    method: str,
+    params: Optional[Dict[str, Any]] = None,
+    timeout: float = 10.0,
+) -> Dict[str, Any]:
+    payload: Dict[str, Any] = {"id": msg_id, "method": method}
+    if params is not None:
+        payload["params"] = params
+    await asyncio.wait_for(ws.send(json.dumps(payload)), timeout=min(5.0, timeout))
+    deadline = time.monotonic() + timeout
+    while True:
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise asyncio.TimeoutError(f"CDP call {method} timed out after {timeout}s")
+        raw = await asyncio.wait_for(ws.recv(), timeout=remaining)
+        data = json.loads(raw)
+        if data.get("id") == msg_id:
+            return data
 
 
 def _get_active_token_cookies() -> Optional[list]:
@@ -46,8 +79,7 @@ async def mint_clean_recaptcha_via_local_cdp(
     endpoints = [(h, p) for h in hosts for p in ports]
     for host, port in endpoints:
         try:
-            req = urllib.request.urlopen(f"http://{host}:{port}/json/list", timeout=1.5)
-            tabs = json.loads(req.read().decode("utf-8"))
+            tabs = await _http_json(f"http://{host}:{port}/json/list", timeout=1.5)
         except Exception:
             continue
 
@@ -71,13 +103,12 @@ async def mint_clean_recaptcha_via_local_cdp(
 
         if not target:
             try:
-                new_req = urllib.request.Request(
+                target = await _http_json(
                     f"http://{host}:{port}/json/new?https://flow.google.com/project/studio",
                     method="PUT",
+                    timeout=3.0,
                 )
-                with urllib.request.urlopen(new_req, timeout=3.0) as resp:
-                    target = json.loads(resp.read().decode("utf-8"))
-                    await asyncio.sleep(2.5)
+                await asyncio.sleep(2.5)
             except Exception:
                 pass
 
@@ -98,12 +129,11 @@ async def mint_clean_recaptcha_via_local_cdp(
                     return { url, hasG, isLoggedOut };
                 })()
                 """
-                await ws.send(json.dumps({
-                    "id": 10,
-                    "method": "Runtime.evaluate",
-                    "params": {"expression": js_check_state, "returnByValue": True},
-                }))
-                state_res = json.loads(await ws.recv())
+                state_res = await _cdp_call(
+                    ws, 10, "Runtime.evaluate",
+                    {"expression": js_check_state, "returnByValue": True},
+                    timeout=5.0,
+                )
                 state_val = state_res.get("result", {}).get("result", {}).get("value") or {}
 
                 # 若宿主机 Chrome 处于掉登录状态或停在介绍页，自动注入数据库中的有效 Google Cookie 进行自愈
@@ -124,12 +154,9 @@ async def mint_clean_recaptcha_via_local_cdp(
                                 if c.get("sameSite") and str(c.get("sameSite")).lower() in ["strict", "lax", "none"]:
                                     c_dict["sameSite"] = str(c.get("sameSite")).capitalize()
                                 formatted_cookies.append(c_dict)
-                            await ws.send(json.dumps({"id": 11, "method": "Network.clearBrowserCookies"}))
-                            await ws.recv()
-                            await ws.send(json.dumps({"id": 12, "method": "Network.setCookies", "params": {"cookies": formatted_cookies}}))
-                            await ws.recv()
-                            await ws.send(json.dumps({"id": 13, "method": "Page.navigate", "params": {"url": "https://flow.google.com/project/studio"}}))
-                            await ws.recv()
+                            await _cdp_call(ws, 11, "Network.clearBrowserCookies", timeout=5.0)
+                            await _cdp_call(ws, 12, "Network.setCookies", {"cookies": formatted_cookies}, timeout=5.0)
+                            await _cdp_call(ws, 13, "Page.navigate", {"url": "https://flow.google.com/project/studio"}, timeout=5.0)
                             await asyncio.sleep(2.5)
                         except Exception as inject_err:
                             debug_logger.log_warning(f"[Clean CDP Captcha] 自动注入凭据自愈跳过: {inject_err}")
@@ -137,12 +164,11 @@ async def mint_clean_recaptcha_via_local_cdp(
                     # 若在首页未加载 grecaptcha，导航至项目路由触发 Google 官方 Trusted Types 机制加载验证码
                     cur_url = state_val.get("url", "")
                     if not ("/project" in cur_url or "reason=project" in cur_url):
-                        await ws.send(json.dumps({
-                            "id": 14,
-                            "method": "Page.navigate",
-                            "params": {"url": "https://flow.google.com/project/studio"},
-                        }))
-                        await ws.recv()
+                        await _cdp_call(
+                            ws, 14, "Page.navigate",
+                            {"url": "https://flow.google.com/project/studio"},
+                            timeout=5.0,
+                        )
                         await asyncio.sleep(2.5)
 
                 js_code = f"""
@@ -174,26 +200,24 @@ async def mint_clean_recaptcha_via_local_cdp(
                     }};
                 }})()
                 """
-                await ws.send(json.dumps({
-                    "id": 1,
-                    "method": "Runtime.evaluate",
-                    "params": {
+                res = await _cdp_call(
+                    ws, 1, "Runtime.evaluate",
+                    {
                         "expression": js_code,
                         "awaitPromise": True,
                         "returnByValue": True,
                     },
-                }))
-                res = json.loads(await ws.recv())
+                    timeout=15.0,
+                )
                 val = res.get("result", {}).get("result", {}).get("value")
                 if isinstance(val, dict) and val.get("token"):
                     # 顺便获取该浏览器最新的 cookies
                     try:
-                        await ws.send(json.dumps({
-                            "id": 2,
-                            "method": "Network.getCookies",
-                            "params": {"urls": ["https://flow.google.com/", "https://google.com/"]},
-                        }))
-                        c_res = json.loads(await ws.recv())
+                        c_res = await _cdp_call(
+                            ws, 2, "Network.getCookies",
+                            {"urls": ["https://flow.google.com/", "https://google.com/"]},
+                            timeout=5.0,
+                        )
                         cookies = c_res.get("result", {}).get("cookies")
                         if cookies:
                             val["google_cookies"] = json.dumps(cookies, ensure_ascii=False, separators=(",", ":"))

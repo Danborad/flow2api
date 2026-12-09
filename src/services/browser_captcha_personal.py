@@ -6959,9 +6959,10 @@ class BrowserCaptchaService:
         for cookie in browser_cookies:
             scope_host = cls._extract_cookie_scope_host(cookie)
             explicit_domain = str(cookie.get("domain") or "").strip()
+            explicit_url = str(cookie.get("url") or "").strip()
             google_family_scope = cls._is_google_family_cookie_host(scope_host)
 
-            if explicit_domain or not google_family_scope:
+            if explicit_domain or explicit_url or not google_family_scope:
                 append_cookie(cookie)
 
             if not google_family_scope:
@@ -7019,9 +7020,10 @@ class BrowserCaptchaService:
         for cookie in browser_cookies:
             scope_host = cls._extract_cookie_scope_host(cookie)
             explicit_domain = str(cookie.get("domain") or "").strip()
+            explicit_url = str(cookie.get("url") or "").strip()
             google_family_scope = cls._is_google_family_cookie_host(scope_host)
 
-            if explicit_domain or not google_family_scope:
+            if explicit_domain or explicit_url or not google_family_scope:
                 append_cookie(cookie)
 
             if not google_family_scope:

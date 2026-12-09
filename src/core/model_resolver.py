@@ -11,6 +11,7 @@ Example:
     → resolved to "gemini-3.0-pro-image-landscape-2k"
 """
 
+import math
 import re
 from io import BytesIO
 from typing import Optional, Dict, Any, Tuple
@@ -20,6 +21,17 @@ from ..core.logger import debug_logger
 # 简化模型名 → 基础模型名前缀 的映射
 # ──────────────────────────────────────────────
 IMAGE_BASE_MODELS = {
+    # Nano Banana 3 (BELUGA_THINKING_MED / paper_volcano)
+    "nano-banana-3": "nano-banana-3",
+    "nanobanana-3": "nano-banana-3",
+    "nano-banana3": "nano-banana-3",
+    "nanobanana3": "nano-banana-3",
+    "Nano Banana 3": "nano-banana-3",
+    "Nano Banana3": "nano-banana-3",
+    "paper-volcano": "nano-banana-3",
+    "paper_volcano": "nano-banana-3",
+    "Paper Volcano": "nano-banana-3",
+
     # Gemini 3.0 Pro (GEM_PIX_2)
     "gemini-3.0-pro-image": "gemini-3.0-pro-image",
     "nano-banana-pro": "gemini-3.0-pro-image",
@@ -58,6 +70,15 @@ IMAGE_BASE_MODELS = {
 }
 
 IMAGE_ALIAS_DISPLAY_NAMES = {
+    "nano-banana-3": "Nano Banana 3",
+    "nanobanana-3": "Nano Banana 3",
+    "nano-banana3": "Nano Banana 3",
+    "nanobanana3": "Nano Banana 3",
+    "Nano Banana 3": "Nano Banana 3",
+    "Nano Banana3": "Nano Banana 3",
+    "paper-volcano": "Nano Banana 3",
+    "paper_volcano": "Nano Banana 3",
+    "Paper Volcano": "Nano Banana 3",
     "nano-banana-pro": "Nano Banana Pro",
     "nanobanana-pro": "Nano Banana Pro",
     "Nano Banana Pro": "Nano Banana Pro",
@@ -83,55 +104,111 @@ IMAGE_ALIAS_DISPLAY_NAMES = {
 # 支持 Gemini 原生格式 ("16:9") 和内部格式 ("landscape")
 # ──────────────────────────────────────────────
 ASPECT_RATIO_MAP = {
-    # Gemini 标准 ratio 格式
-    "16:9": "landscape",
-    "9:16": "portrait",
+    # Gemini 标准 ratio 格式（14 种）
     "1:1": "square",
-    "4:3": "four-three",
+    "9:16": "portrait",
+    "16:9": "landscape",
     "3:4": "three-four",
-    # 英文名直接映射
-    "landscape": "landscape",
-    "portrait": "portrait",
+    "4:3": "four-three",
+    "2:3": "two-three",
+    "3:2": "three-two",
+    "4:5": "four-five",
+    "5:4": "five-four",
+    "21:9": "ultrawide",
+    "1:4": "one-four",
+    "4:1": "four-one",
+    "1:8": "one-eight",
+    "8:1": "eight-one",
+    # 英文 slug 与下划线形式
     "square": "square",
-    "four-three": "four-three",
+    "portrait": "portrait",
+    "landscape": "landscape",
     "three-four": "three-four",
-    "four_three": "four-three",
     "three_four": "three-four",
-    # 大写形式
-    "LANDSCAPE": "landscape",
-    "PORTRAIT": "portrait",
+    "four-three": "four-three",
+    "four_three": "four-three",
+    "two-three": "two-three",
+    "two_three": "two-three",
+    "three-two": "three-two",
+    "three_two": "three-two",
+    "four-five": "four-five",
+    "four_five": "four-five",
+    "five-four": "five-four",
+    "five_four": "five-four",
+    "ultrawide": "ultrawide",
+    "twenty-one-nine": "ultrawide",
+    "twenty_one_nine": "ultrawide",
+    "one-four": "one-four",
+    "one_four": "one-four",
+    "four-one": "four-one",
+    "four_one": "four-one",
+    "one-eight": "one-eight",
+    "one_eight": "one-eight",
+    "eight-one": "eight-one",
+    "eight_one": "eight-one",
+    # 前端短名与官方大写枚举
     "SQUARE": "square",
+    "PORTRAIT": "portrait",
+    "LANDSCAPE": "landscape",
+    "PORTRAIT_3_4": "three-four",
+    "LANDSCAPE_4_3": "four-three",
+    "PORTRAIT_2_3": "two-three",
+    "LANDSCAPE_3_2": "three-two",
+    "PORTRAIT_4_5": "four-five",
+    "LANDSCAPE_5_4": "five-four",
+    "ULTRAWIDE": "ultrawide",
+    "PORTRAIT_1_4": "one-four",
+    "LANDSCAPE_4_1": "four-one",
+    "PORTRAIT_1_8": "one-eight",
+    "LANDSCAPE_8_1": "eight-one",
+    "IMAGE_ASPECT_RATIO_SQUARE": "square",
+    "IMAGE_ASPECT_RATIO_PORTRAIT": "portrait",
+    "IMAGE_ASPECT_RATIO_LANDSCAPE": "landscape",
+    "IMAGE_ASPECT_RATIO_16_9": "landscape",
+    "IMAGE_ASPECT_RATIO_9_16": "portrait",
+    "IMAGE_ASPECT_RATIO_PORTRAIT_THREE_FOUR": "three-four",
+    "IMAGE_ASPECT_RATIO_LANDSCAPE_FOUR_THREE": "four-three",
+    "IMAGE_ASPECT_RATIO_PORTRAIT_TWO_THREE": "two-three",
+    "IMAGE_ASPECT_RATIO_LANDSCAPE_THREE_TWO": "three-two",
+    "IMAGE_ASPECT_RATIO_PORTRAIT_FOUR_FIVE": "four-five",
+    "IMAGE_ASPECT_RATIO_LANDSCAPE_FIVE_FOUR": "five-four",
+    "IMAGE_ASPECT_RATIO_ULTRAWIDE": "ultrawide",
+    "IMAGE_ASPECT_RATIO_PORTRAIT_ONE_FOUR": "one-four",
+    "IMAGE_ASPECT_RATIO_LANDSCAPE_FOUR_ONE": "four-one",
+    "IMAGE_ASPECT_RATIO_PORTRAIT_ONE_EIGHT": "one-eight",
+    "IMAGE_ASPECT_RATIO_LANDSCAPE_EIGHT_ONE": "eight-one",
 }
+
+ALL_IMAGE_ASPECTS = [
+    "landscape",
+    "portrait",
+    "square",
+    "four-three",
+    "three-four",
+    "three-two",
+    "two-three",
+    "five-four",
+    "four-five",
+    "ultrawide",
+    "four-one",
+    "one-four",
+    "eight-one",
+    "one-eight",
+]
 
 # 每个基础模型支持的 aspectRatio 列表
 # 如果请求的 ratio 不在支持列表中，降级到默认值
 MODEL_SUPPORTED_ASPECTS = {
-    "gemini-3.0-pro-image": [
-        "landscape",
-        "portrait",
-        "square",
-        "four-three",
-        "three-four",
-    ],
-    "gemini-3.1-flash-image": [
-        "landscape",
-        "portrait",
-        "square",
-        "four-three",
-        "three-four",
-    ],
-    "gemini-3.1-flash-lite-image": [
-        "landscape",
-        "portrait",
-        "square",
-        "four-three",
-        "three-four",
-    ],
+    "nano-banana-3": list(ALL_IMAGE_ASPECTS),
+    "gemini-3.0-pro-image": list(ALL_IMAGE_ASPECTS),
+    "gemini-3.1-flash-image": list(ALL_IMAGE_ASPECTS),
+    "gemini-3.1-flash-lite-image": list(ALL_IMAGE_ASPECTS),
     "imagen-4.0-generate-preview": ["landscape", "portrait"],
 }
 
 # 每个基础模型支持的 imageSize（分辨率）列表
 MODEL_SUPPORTED_SIZES = {
+    "nano-banana-3": ["2k", "4k"],
     "gemini-3.0-pro-image": ["2k", "4k"],
     "gemini-3.1-flash-image": ["2k", "4k"],
     "gemini-3.1-flash-lite-image": ["2k", "4k"],
@@ -173,7 +250,77 @@ ASPECT_RATIO_FLOAT_MAP = {
     "square": 1.0,
     "four-three": 4 / 3,
     "three-four": 3 / 4,
+    "three-two": 3 / 2,
+    "two-three": 2 / 3,
+    "five-four": 5 / 4,
+    "four-five": 4 / 5,
+    "ultrawide": 21 / 9,
+    "four-one": 4.0,
+    "one-four": 1 / 4,
+    "eight-one": 8.0,
+    "one-eight": 1 / 8,
 }
+
+IMAGE_ASPECT_SUFFIXES = sorted(
+    [
+        ("twenty-one-nine", "ultrawide"),
+        ("twenty_one_nine", "ultrawide"),
+        ("three-four", "three-four"),
+        ("three_four", "three-four"),
+        ("four-three", "four-three"),
+        ("four_three", "four-three"),
+        ("three-two", "three-two"),
+        ("three_two", "three-two"),
+        ("two-three", "two-three"),
+        ("two_three", "two-three"),
+        ("five-four", "five-four"),
+        ("five_four", "five-four"),
+        ("four-five", "four-five"),
+        ("four_five", "four-five"),
+        ("ultrawide", "ultrawide"),
+        ("landscape", "landscape"),
+        ("four-one", "four-one"),
+        ("four_one", "four-one"),
+        ("one-four", "one-four"),
+        ("one_four", "one-four"),
+        ("eight-one", "eight-one"),
+        ("eight_one", "eight-one"),
+        ("one-eight", "one-eight"),
+        ("one_eight", "one-eight"),
+        ("portrait", "portrait"),
+        ("square", "square"),
+        ("21-9", "ultrawide"),
+        ("21_9", "ultrawide"),
+        ("16-9", "landscape"),
+        ("16_9", "landscape"),
+        ("9-16", "portrait"),
+        ("9_16", "portrait"),
+        ("4-3", "four-three"),
+        ("4_3", "four-three"),
+        ("3-4", "three-four"),
+        ("3_4", "three-four"),
+        ("3-2", "three-two"),
+        ("3_2", "three-two"),
+        ("2-3", "two-three"),
+        ("2_3", "two-three"),
+        ("5-4", "five-four"),
+        ("5_4", "five-four"),
+        ("4-5", "four-five"),
+        ("4_5", "four-five"),
+        ("4-1", "four-one"),
+        ("4_1", "four-one"),
+        ("1-4", "one-four"),
+        ("1_4", "one-four"),
+        ("8-1", "eight-one"),
+        ("8_1", "eight-one"),
+        ("1-8", "one-eight"),
+        ("1_8", "one-eight"),
+        ("1-1", "square"),
+        ("1_1", "square"),
+    ],
+    key=lambda item: len(item[0]),
+    reverse=True,
+)
 
 
 def _decompose_image_model(model: str) -> Optional[Tuple[str, Optional[str], Optional[str]]]:
@@ -218,21 +365,13 @@ def _decompose_image_model(model: str) -> Optional[Tuple[str, Optional[str], Opt
         if k.lower() == lower:
             return v, None, detected_size, None
 
-    # 2. 检查方向后缀，例如 "-portrait", "-landscape", "-square", "-four-three", "-three-four"
+    # 2. 检查方向后缀，例如 "-portrait", "-landscape", "-ultrawide", "-eight-one"
     detected_aspect = None
-    for a in ("landscape", "portrait", "square", "four-three", "three-four", "four_three", "three_four"):
+    for suffix, canonical in IMAGE_ASPECT_SUFFIXES:
         for sep in ("-", "_", " "):
-            pattern = f"{sep}{a}"
+            pattern = f"{sep}{suffix}"
             if lower.endswith(pattern):
-                detected_aspect = (
-                    "four-three"
-                    if "four" in a and "three" in a and a.startswith("four")
-                    else (
-                        "three-four"
-                        if "three" in a and "four" in a and a.startswith("three")
-                        else a
-                    )
-                )
+                detected_aspect = canonical
                 raw = raw[:-len(pattern)].strip()
                 lower = raw.lower()
                 break
@@ -270,9 +409,10 @@ def _aspect_from_dimensions(width: int, height: int, *, video_mode: bool = False
         return None
 
     ratio = width / height
+    log_ratio = math.log(ratio)
     inferred = min(
         ASPECT_RATIO_FLOAT_MAP.items(),
-        key=lambda item: abs(ratio - item[1]),
+        key=lambda item: abs(log_ratio - math.log(item[1])),
     )[0]
 
     if video_mode and inferred not in {"landscape", "portrait"}:
@@ -1222,7 +1362,10 @@ def resolve_model_name(
             aspect_ratio = DEFAULT_ASPECT
 
         # 拼接基础模型+思考等级+方向
-        if base == "gemini-3.1-flash-image" and effective_thinking:
+        if base == "nano-banana-3" and effective_thinking:
+            normalized_nb3_thinking = "low" if effective_thinking == "minimal" else effective_thinking
+            resolved = f"{base}-thinking-{normalized_nb3_thinking}-{aspect_ratio}"
+        elif base == "gemini-3.1-flash-image" and effective_thinking:
             resolved = f"{base}-thinking-{effective_thinking}-{aspect_ratio}"
         else:
             resolved = f"{base}-{aspect_ratio}"
@@ -1337,7 +1480,7 @@ def get_friendly_model_aliases() -> Dict[str, str]:
     """Return the compact public model list that client apps should display."""
     aliases: Dict[str, str] = {}
 
-    for alias in ("Nano Banana Pro", "Nano Banana 2.1", "Nano Banana 2 Lite", "Nano Banana 2", "Imagen 4"):
+    for alias in ("Nano Banana 3", "Nano Banana Pro", "Nano Banana 2.1", "Nano Banana 2 Lite", "Nano Banana 2", "Imagen 4"):
         base = IMAGE_BASE_MODELS[alias]
         aspects = MODEL_SUPPORTED_ASPECTS.get(base, [])
         sizes = MODEL_SUPPORTED_SIZES.get(base, [])

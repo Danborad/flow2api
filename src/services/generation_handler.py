@@ -1,7 +1,7 @@
 """Generation handler for Flow2API"""
 import asyncio
 import base64
-from datetime import datetime
+from datetime import datetime, timezone
 import json
 import time
 from pathlib import Path
@@ -23,99 +23,26 @@ from .file_cache import FileCache
 from .image_upscaler import ImageUpscaler
 
 
+_IMAGE_ASPECT_ENUM_MAP = {
+    "landscape": "IMAGE_ASPECT_RATIO_LANDSCAPE",
+    "portrait": "IMAGE_ASPECT_RATIO_PORTRAIT",
+    "square": "IMAGE_ASPECT_RATIO_SQUARE",
+    "four-three": "IMAGE_ASPECT_RATIO_LANDSCAPE_FOUR_THREE",
+    "three-four": "IMAGE_ASPECT_RATIO_PORTRAIT_THREE_FOUR",
+    "three-two": "IMAGE_ASPECT_RATIO_LANDSCAPE_THREE_TWO",
+    "two-three": "IMAGE_ASPECT_RATIO_PORTRAIT_TWO_THREE",
+    "five-four": "IMAGE_ASPECT_RATIO_LANDSCAPE_FIVE_FOUR",
+    "four-five": "IMAGE_ASPECT_RATIO_PORTRAIT_FOUR_FIVE",
+    "ultrawide": "IMAGE_ASPECT_RATIO_ULTRAWIDE",
+    "four-one": "IMAGE_ASPECT_RATIO_LANDSCAPE_FOUR_ONE",
+    "one-four": "IMAGE_ASPECT_RATIO_PORTRAIT_ONE_FOUR",
+    "eight-one": "IMAGE_ASPECT_RATIO_LANDSCAPE_EIGHT_ONE",
+    "one-eight": "IMAGE_ASPECT_RATIO_PORTRAIT_ONE_EIGHT",
+}
+
+
 # Model configuration
 MODEL_CONFIG = {
-    # 图片生成 - GEM_PIX_2 (Gemini 3.0 Pro)
-    "gemini-3.0-pro-image-landscape": {
-        "type": "image",
-        "model_name": "GEM_PIX_2",
-        "aspect_ratio": "IMAGE_ASPECT_RATIO_LANDSCAPE"
-    },
-    "gemini-3.0-pro-image-portrait": {
-        "type": "image",
-        "model_name": "GEM_PIX_2",
-        "aspect_ratio": "IMAGE_ASPECT_RATIO_PORTRAIT"
-    },
-    "gemini-3.0-pro-image-square": {
-        "type": "image",
-        "model_name": "GEM_PIX_2",
-        "aspect_ratio": "IMAGE_ASPECT_RATIO_SQUARE"
-    },
-    "gemini-3.0-pro-image-four-three": {
-        "type": "image",
-        "model_name": "GEM_PIX_2",
-        "aspect_ratio": "IMAGE_ASPECT_RATIO_LANDSCAPE_FOUR_THREE"
-    },
-    "gemini-3.0-pro-image-three-four": {
-        "type": "image",
-        "model_name": "GEM_PIX_2",
-        "aspect_ratio": "IMAGE_ASPECT_RATIO_PORTRAIT_THREE_FOUR"
-    },
-
-    # 图片生成 - GEM_PIX_2 (Gemini 3.0 Pro) 2K 放大版
-    "gemini-3.0-pro-image-landscape-2k": {
-        "type": "image",
-        "model_name": "GEM_PIX_2",
-        "aspect_ratio": "IMAGE_ASPECT_RATIO_LANDSCAPE",
-        "upsample": "UPSAMPLE_IMAGE_RESOLUTION_2K"
-    },
-    "gemini-3.0-pro-image-portrait-2k": {
-        "type": "image",
-        "model_name": "GEM_PIX_2",
-        "aspect_ratio": "IMAGE_ASPECT_RATIO_PORTRAIT",
-        "upsample": "UPSAMPLE_IMAGE_RESOLUTION_2K"
-    },
-    "gemini-3.0-pro-image-square-2k": {
-        "type": "image",
-        "model_name": "GEM_PIX_2",
-        "aspect_ratio": "IMAGE_ASPECT_RATIO_SQUARE",
-        "upsample": "UPSAMPLE_IMAGE_RESOLUTION_2K"
-    },
-    "gemini-3.0-pro-image-four-three-2k": {
-        "type": "image",
-        "model_name": "GEM_PIX_2",
-        "aspect_ratio": "IMAGE_ASPECT_RATIO_LANDSCAPE_FOUR_THREE",
-        "upsample": "UPSAMPLE_IMAGE_RESOLUTION_2K"
-    },
-    "gemini-3.0-pro-image-three-four-2k": {
-        "type": "image",
-        "model_name": "GEM_PIX_2",
-        "aspect_ratio": "IMAGE_ASPECT_RATIO_PORTRAIT_THREE_FOUR",
-        "upsample": "UPSAMPLE_IMAGE_RESOLUTION_2K"
-    },
-
-    # 图片生成 - GEM_PIX_2 (Gemini 3.0 Pro) 4K 放大版
-    "gemini-3.0-pro-image-landscape-4k": {
-        "type": "image",
-        "model_name": "GEM_PIX_2",
-        "aspect_ratio": "IMAGE_ASPECT_RATIO_LANDSCAPE",
-        "upsample": "UPSAMPLE_IMAGE_RESOLUTION_4K"
-    },
-    "gemini-3.0-pro-image-portrait-4k": {
-        "type": "image",
-        "model_name": "GEM_PIX_2",
-        "aspect_ratio": "IMAGE_ASPECT_RATIO_PORTRAIT",
-        "upsample": "UPSAMPLE_IMAGE_RESOLUTION_4K"
-    },
-    "gemini-3.0-pro-image-square-4k": {
-        "type": "image",
-        "model_name": "GEM_PIX_2",
-        "aspect_ratio": "IMAGE_ASPECT_RATIO_SQUARE",
-        "upsample": "UPSAMPLE_IMAGE_RESOLUTION_4K"
-    },
-    "gemini-3.0-pro-image-four-three-4k": {
-        "type": "image",
-        "model_name": "GEM_PIX_2",
-        "aspect_ratio": "IMAGE_ASPECT_RATIO_LANDSCAPE_FOUR_THREE",
-        "upsample": "UPSAMPLE_IMAGE_RESOLUTION_4K"
-    },
-    "gemini-3.0-pro-image-three-four-4k": {
-        "type": "image",
-        "model_name": "GEM_PIX_2",
-        "aspect_ratio": "IMAGE_ASPECT_RATIO_PORTRAIT_THREE_FOUR",
-        "upsample": "UPSAMPLE_IMAGE_RESOLUTION_4K"
-    },
-
     # 图片生成 - IMAGEN_3_5 (Imagen 4.0)
     "imagen-4.0-generate-preview-landscape": {
         "type": "image",
@@ -126,180 +53,6 @@ MODEL_CONFIG = {
         "type": "image",
         "model_name": "IMAGEN_3_5",
         "aspect_ratio": "IMAGE_ASPECT_RATIO_PORTRAIT"
-    },
-
-    # 图片生成 - BELUGA (Nano Banana 2.1)
-    "gemini-3.1-flash-image-landscape": {
-        "type": "image",
-        "model_name": "BELUGA",
-        "aspect_ratio": "IMAGE_ASPECT_RATIO_LANDSCAPE"
-    },
-    "gemini-3.1-flash-image-portrait": {
-        "type": "image",
-        "model_name": "BELUGA",
-        "aspect_ratio": "IMAGE_ASPECT_RATIO_PORTRAIT"
-    },
-    "gemini-3.1-flash-image-square": {
-        "type": "image",
-        "model_name": "BELUGA",
-        "aspect_ratio": "IMAGE_ASPECT_RATIO_SQUARE"
-    },
-    "gemini-3.1-flash-image-four-three": {
-        "type": "image",
-        "model_name": "BELUGA",
-        "aspect_ratio": "IMAGE_ASPECT_RATIO_LANDSCAPE_FOUR_THREE"
-    },
-    "gemini-3.1-flash-image-three-four": {
-        "type": "image",
-        "model_name": "BELUGA",
-        "aspect_ratio": "IMAGE_ASPECT_RATIO_PORTRAIT_THREE_FOUR"
-    },
-    "gemini-3.1-flash-image-landscape-2k": {
-        "type": "image",
-        "model_name": "BELUGA",
-        "aspect_ratio": "IMAGE_ASPECT_RATIO_LANDSCAPE",
-        "upsample": "UPSAMPLE_IMAGE_RESOLUTION_2K"
-    },
-    "gemini-3.1-flash-image-portrait-2k": {
-        "type": "image",
-        "model_name": "BELUGA",
-        "aspect_ratio": "IMAGE_ASPECT_RATIO_PORTRAIT",
-        "upsample": "UPSAMPLE_IMAGE_RESOLUTION_2K"
-    },
-    "gemini-3.1-flash-image-square-2k": {
-        "type": "image",
-        "model_name": "BELUGA",
-        "aspect_ratio": "IMAGE_ASPECT_RATIO_SQUARE",
-        "upsample": "UPSAMPLE_IMAGE_RESOLUTION_2K"
-    },
-    "gemini-3.1-flash-image-four-three-2k": {
-        "type": "image",
-        "model_name": "BELUGA",
-        "aspect_ratio": "IMAGE_ASPECT_RATIO_LANDSCAPE_FOUR_THREE",
-        "upsample": "UPSAMPLE_IMAGE_RESOLUTION_2K"
-    },
-    "gemini-3.1-flash-image-three-four-2k": {
-        "type": "image",
-        "model_name": "BELUGA",
-        "aspect_ratio": "IMAGE_ASPECT_RATIO_PORTRAIT_THREE_FOUR",
-        "upsample": "UPSAMPLE_IMAGE_RESOLUTION_2K"
-    },
-    "gemini-3.1-flash-image-landscape-4k": {
-        "type": "image",
-        "model_name": "BELUGA",
-        "aspect_ratio": "IMAGE_ASPECT_RATIO_LANDSCAPE",
-        "upsample": "UPSAMPLE_IMAGE_RESOLUTION_4K"
-    },
-    "gemini-3.1-flash-image-portrait-4k": {
-        "type": "image",
-        "model_name": "BELUGA",
-        "aspect_ratio": "IMAGE_ASPECT_RATIO_PORTRAIT",
-        "upsample": "UPSAMPLE_IMAGE_RESOLUTION_4K"
-    },
-    "gemini-3.1-flash-image-square-4k": {
-        "type": "image",
-        "model_name": "BELUGA",
-        "aspect_ratio": "IMAGE_ASPECT_RATIO_SQUARE",
-        "upsample": "UPSAMPLE_IMAGE_RESOLUTION_4K"
-    },
-    "gemini-3.1-flash-image-four-three-4k": {
-        "type": "image",
-        "model_name": "BELUGA",
-        "aspect_ratio": "IMAGE_ASPECT_RATIO_LANDSCAPE_FOUR_THREE",
-        "upsample": "UPSAMPLE_IMAGE_RESOLUTION_4K"
-    },
-    "gemini-3.1-flash-image-three-four-4k": {
-        "type": "image",
-        "model_name": "BELUGA",
-        "aspect_ratio": "IMAGE_ASPECT_RATIO_PORTRAIT_THREE_FOUR",
-        "upsample": "UPSAMPLE_IMAGE_RESOLUTION_4K"
-    },
-
-    # 图片生成 - HARBOR_SEAL (Nano Banana 2 Lite)
-    "gemini-3.1-flash-lite-image-landscape": {
-        "type": "image",
-        "model_name": "HARBOR_SEAL",
-        "aspect_ratio": "IMAGE_ASPECT_RATIO_LANDSCAPE"
-    },
-    "gemini-3.1-flash-lite-image-portrait": {
-        "type": "image",
-        "model_name": "HARBOR_SEAL",
-        "aspect_ratio": "IMAGE_ASPECT_RATIO_PORTRAIT"
-    },
-    "gemini-3.1-flash-lite-image-square": {
-        "type": "image",
-        "model_name": "HARBOR_SEAL",
-        "aspect_ratio": "IMAGE_ASPECT_RATIO_SQUARE"
-    },
-    "gemini-3.1-flash-lite-image-four-three": {
-        "type": "image",
-        "model_name": "HARBOR_SEAL",
-        "aspect_ratio": "IMAGE_ASPECT_RATIO_LANDSCAPE_FOUR_THREE"
-    },
-    "gemini-3.1-flash-lite-image-three-four": {
-        "type": "image",
-        "model_name": "HARBOR_SEAL",
-        "aspect_ratio": "IMAGE_ASPECT_RATIO_PORTRAIT_THREE_FOUR"
-    },
-    "gemini-3.1-flash-lite-image-landscape-2k": {
-        "type": "image",
-        "model_name": "HARBOR_SEAL",
-        "aspect_ratio": "IMAGE_ASPECT_RATIO_LANDSCAPE",
-        "upsample": "UPSAMPLE_IMAGE_RESOLUTION_2K"
-    },
-    "gemini-3.1-flash-lite-image-portrait-2k": {
-        "type": "image",
-        "model_name": "HARBOR_SEAL",
-        "aspect_ratio": "IMAGE_ASPECT_RATIO_PORTRAIT",
-        "upsample": "UPSAMPLE_IMAGE_RESOLUTION_2K"
-    },
-    "gemini-3.1-flash-lite-image-square-2k": {
-        "type": "image",
-        "model_name": "HARBOR_SEAL",
-        "aspect_ratio": "IMAGE_ASPECT_RATIO_SQUARE",
-        "upsample": "UPSAMPLE_IMAGE_RESOLUTION_2K"
-    },
-    "gemini-3.1-flash-lite-image-four-three-2k": {
-        "type": "image",
-        "model_name": "HARBOR_SEAL",
-        "aspect_ratio": "IMAGE_ASPECT_RATIO_LANDSCAPE_FOUR_THREE",
-        "upsample": "UPSAMPLE_IMAGE_RESOLUTION_2K"
-    },
-    "gemini-3.1-flash-lite-image-three-four-2k": {
-        "type": "image",
-        "model_name": "HARBOR_SEAL",
-        "aspect_ratio": "IMAGE_ASPECT_RATIO_PORTRAIT_THREE_FOUR",
-        "upsample": "UPSAMPLE_IMAGE_RESOLUTION_2K"
-    },
-    "gemini-3.1-flash-lite-image-landscape-4k": {
-        "type": "image",
-        "model_name": "HARBOR_SEAL",
-        "aspect_ratio": "IMAGE_ASPECT_RATIO_LANDSCAPE",
-        "upsample": "UPSAMPLE_IMAGE_RESOLUTION_4K"
-    },
-    "gemini-3.1-flash-lite-image-portrait-4k": {
-        "type": "image",
-        "model_name": "HARBOR_SEAL",
-        "aspect_ratio": "IMAGE_ASPECT_RATIO_PORTRAIT",
-        "upsample": "UPSAMPLE_IMAGE_RESOLUTION_4K"
-    },
-    "gemini-3.1-flash-lite-image-square-4k": {
-        "type": "image",
-        "model_name": "HARBOR_SEAL",
-        "aspect_ratio": "IMAGE_ASPECT_RATIO_SQUARE",
-        "upsample": "UPSAMPLE_IMAGE_RESOLUTION_4K"
-    },
-    "gemini-3.1-flash-lite-image-four-three-4k": {
-        "type": "image",
-        "model_name": "HARBOR_SEAL",
-        "aspect_ratio": "IMAGE_ASPECT_RATIO_LANDSCAPE_FOUR_THREE",
-        "upsample": "UPSAMPLE_IMAGE_RESOLUTION_4K"
-    },
-    "gemini-3.1-flash-lite-image-three-four-4k": {
-        "type": "image",
-        "model_name": "HARBOR_SEAL",
-        "aspect_ratio": "IMAGE_ASPECT_RATIO_PORTRAIT_THREE_FOUR",
-        "upsample": "UPSAMPLE_IMAGE_RESOLUTION_4K"
     },
 
     # ========== 文生视频 (T2V - Text to Video) ==========
@@ -905,10 +658,90 @@ MODEL_CONFIG["omni-1.2-landscape"] = MODEL_CONFIG["omni_1_2"]
 MODEL_CONFIG["omni-1.2-portrait"] = MODEL_CONFIG["omni_1_2_portrait"]
 MODEL_CONFIG["Omni 1.2 Flash"] = MODEL_CONFIG["omni_1_2"]
 
+# 图片模型家族（全部 14 种宽高比 × 原版/2K/4K）
+for _base_prefix, _upstream_model in (
+    ("gemini-3.0-pro-image", "GEM_PIX_2"),
+    ("gemini-3.1-flash-image", "BELUGA"),
+    ("gemini-3.1-flash-lite-image", "HARBOR_SEAL"),
+):
+    for _aspect_slug, _aspect_enum in _IMAGE_ASPECT_ENUM_MAP.items():
+        _base_key = f"{_base_prefix}-{_aspect_slug}"
+        MODEL_CONFIG[_base_key] = {
+            "type": "image",
+            "model_name": _upstream_model,
+            "aspect_ratio": _aspect_enum,
+        }
+        MODEL_CONFIG[f"{_base_key}-2k"] = {
+            "type": "image",
+            "model_name": _upstream_model,
+            "aspect_ratio": _aspect_enum,
+            "upsample": "UPSAMPLE_IMAGE_RESOLUTION_2K",
+        }
+        MODEL_CONFIG[f"{_base_key}-4k"] = {
+            "type": "image",
+            "model_name": _upstream_model,
+            "aspect_ratio": _aspect_enum,
+            "upsample": "UPSAMPLE_IMAGE_RESOLUTION_4K",
+        }
+
+# Nano Banana 3 (BELUGA_THINKING_MED / paper_volcano，支持原生 1K/2K + 14 种比例 + 思考等级)
+for _aspect_slug, _aspect_enum in _IMAGE_ASPECT_ENUM_MAP.items():
+    _base_key = f"nano-banana-3-{_aspect_slug}"
+    MODEL_CONFIG[_base_key] = {
+        "type": "image",
+        "model_name": "BELUGA_THINKING_MED",
+        "aspect_ratio": _aspect_enum,
+        "thinking_level": "med",
+        "native_image_resolution": "1k",
+    }
+    MODEL_CONFIG[f"{_base_key}-2k"] = {
+        "type": "image",
+        "model_name": "BELUGA_THINKING_MED",
+        "aspect_ratio": _aspect_enum,
+        "thinking_level": "med",
+        "native_image_resolution": "2k",
+        "upsample": "UPSAMPLE_IMAGE_RESOLUTION_2K",
+    }
+    MODEL_CONFIG[f"{_base_key}-4k"] = {
+        "type": "image",
+        "model_name": "BELUGA_THINKING_MED",
+        "aspect_ratio": _aspect_enum,
+        "thinking_level": "med",
+        "native_image_resolution": "2k",
+        "upsample": "UPSAMPLE_IMAGE_RESOLUTION_4K",
+    }
+
+# Nano Banana 3 思考等级图片模型 (low/med/high)
+for _lvl in ("low", "med", "high"):
+    for _aspect, _aspect_enum in _IMAGE_ASPECT_ENUM_MAP.items():
+        _key = f"nano-banana-3-thinking-{_lvl}-{_aspect}"
+        MODEL_CONFIG[_key] = {
+            "type": "image",
+            "model_name": "BELUGA_THINKING_MED",
+            "aspect_ratio": _aspect_enum,
+            "thinking_level": _lvl,
+            "native_image_resolution": "1k",
+        }
+        MODEL_CONFIG[f"{_key}-2k"] = {
+            "type": "image",
+            "model_name": "BELUGA_THINKING_MED",
+            "aspect_ratio": _aspect_enum,
+            "thinking_level": _lvl,
+            "native_image_resolution": "2k",
+            "upsample": "UPSAMPLE_IMAGE_RESOLUTION_2K",
+        }
+        MODEL_CONFIG[f"{_key}-4k"] = {
+            "type": "image",
+            "model_name": "BELUGA_THINKING_MED",
+            "aspect_ratio": _aspect_enum,
+            "thinking_level": _lvl,
+            "native_image_resolution": "2k",
+            "upsample": "UPSAMPLE_IMAGE_RESOLUTION_4K",
+        }
+
 # Nano Banana 2.1 思考等级图片模型 (Thinking Level)
 for _lvl in ("low", "med", "high", "minimal"):
-    for _aspect in ("landscape", "portrait", "square", "four-three", "three-four"):
-        _aspect_enum = f"IMAGE_ASPECT_RATIO_{_aspect.upper().replace('-', '_')}"
+    for _aspect, _aspect_enum in _IMAGE_ASPECT_ENUM_MAP.items():
         _key = f"gemini-3.1-flash-image-thinking-{_lvl}-{_aspect}"
         MODEL_CONFIG[_key] = {
             "type": "image",
@@ -1319,6 +1152,167 @@ class GenerationHandler:
             flow_client=flow_client,
         )
 
+    @staticmethod
+    def _parse_utc_timestamp(value: Any) -> Optional[float]:
+        """将 SQLite CURRENT_TIMESTAMP（UTC naive datetime/ISO str）或 unix 时间戳统一转为 UTC epoch 秒。"""
+        if value is None:
+            return None
+        if isinstance(value, (int, float)):
+            return float(value)
+        if isinstance(value, datetime):
+            dt = value if value.tzinfo is not None else value.replace(tzinfo=timezone.utc)
+            return dt.timestamp()
+        if isinstance(value, str):
+            text = value.strip()
+            if not text:
+                return None
+            try:
+                return float(text)
+            except ValueError:
+                pass
+            try:
+                dt = datetime.fromisoformat(text.replace("Z", "+00:00"))
+                if dt.tzinfo is None:
+                    dt = dt.replace(tzinfo=timezone.utc)
+                return dt.timestamp()
+            except ValueError:
+                return None
+        return None
+
+    @classmethod
+    def _compute_task_duration(cls, task: Any, end_ts: Optional[float] = None) -> float:
+        """计算异步任务耗时：统一按 UTC 解析 created_at，优先使用 completed_at 防止二次轮询导致耗时漂移。"""
+        start_ts = cls._parse_utc_timestamp(getattr(task, "created_at", None))
+        if start_ts is None:
+            return 0.0
+        resolved_end = end_ts
+        if resolved_end is None:
+            resolved_end = cls._parse_utc_timestamp(getattr(task, "completed_at", None))
+        if resolved_end is None:
+            resolved_end = time.time()
+        return max(0.0, resolved_end - start_ts)
+
+    async def _submit_gemini_video_attempt(
+        self,
+        token: Any,
+        model: str,
+        model_config: Dict[str, Any],
+        prompt: str,
+        ref_imgs: List[bytes],
+        frame_imgs: List[bytes],
+        active_log_state: Dict[str, Any],
+    ) -> tuple[str, str, str, Dict[str, Any]]:
+        """使用单个账号执行一次异步视频提交，返回 (operation_id, task_model_key, project_id, operation_dict)。"""
+        token = await self.token_manager.ensure_valid_token(token)
+        if not token:
+            raise RuntimeError("Video access token is invalid")
+        if not supports_model_for_tier(model, token.user_paygate_tier):
+            raise RuntimeError("Account tier does not support this video model")
+        project_id = await self.token_manager.ensure_project_exists(token.id)
+        await self.flow_client.prefill_remote_browser_pool(
+            project_id=project_id, action="VIDEO_GENERATION", token_id=token.id,
+        )
+        model_key, _ = self._resolve_video_model_key_for_tier(
+            model_config, normalize_user_paygate_tier(token.user_paygate_tier),
+        )
+        task_model_key = model_key
+        kwargs = dict(
+            at=token.at, project_id=project_id, prompt=prompt,
+            aspect_ratio=model_config["aspect_ratio"],
+            user_paygate_tier=normalize_user_paygate_tier(token.user_paygate_tier),
+            token_id=token.id, token_video_concurrency=token.video_concurrency,
+        )
+        if ref_imgs:
+            ref_count = len(ref_imgs)
+            await self._update_request_log_progress(
+                active_log_state,
+                token_id=token.id,
+                status_text=f"正在上传参考素材({ref_count}张)",
+                progress=12,
+            )
+            media_ids = [
+                await self.flow_client.upload_image(
+                    token.at, image, model_config["aspect_ratio"], project_id=project_id,
+                    token_id=token.id, google_cookies=token.google_cookies,
+                )
+                for image in ref_imgs
+            ]
+            uploaded_refs = [
+                {"imageUsageType": "IMAGE_USAGE_TYPE_ASSET", "mediaId": media_id}
+                for media_id in media_ids
+            ]
+            await self._update_request_log_progress(
+                active_log_state,
+                token_id=token.id,
+                status_text="获取验证码并提交",
+                progress=18,
+            )
+            if model_config["video_type"] == "omni":
+                task_model_key = model_config.get("reference_model_key", "macaron_cookie_r2v_8s")
+            result = await self.flow_client.generate_video_reference_images(
+                **kwargs,
+                model_key=task_model_key,
+                reference_images=uploaded_refs,
+                google_cookies=token.google_cookies,
+            )
+        elif frame_imgs:
+            image_count = len(frame_imgs)
+            await self._update_request_log_progress(
+                active_log_state,
+                token_id=token.id,
+                status_text=f"正在上传帧图片({image_count}张)",
+                progress=12,
+            )
+            media_ids = [
+                await self.flow_client.upload_image(
+                    token.at, image, model_config["aspect_ratio"], project_id=project_id,
+                    token_id=token.id, google_cookies=token.google_cookies,
+                )
+                for image in frame_imgs
+            ]
+            await self._update_request_log_progress(
+                active_log_state,
+                token_id=token.id,
+                status_text="获取验证码并提交",
+                progress=18,
+            )
+            if image_count == 2:
+                if model_config["video_type"] == "omni":
+                    task_model_key = model_config.get("start_end_model_key", "macaron_cookie_i2v_fl_8s")
+                result = await self.flow_client.generate_video_start_end(
+                    **kwargs, model_key=task_model_key, start_media_id=media_ids[0], end_media_id=media_ids[1],
+                    use_v2_model_config=bool(model_config.get("use_v2_model_config", False)),
+                )
+            else:
+                if model_config["video_type"] == "omni":
+                    task_model_key = model_config.get("first_frame_model_key", "macaron_cookie_i2v_8s")
+                else:
+                    task_model_key = model_key.replace("_fl_", "_")
+                    if task_model_key.endswith("_fl"):
+                        task_model_key = task_model_key[:-3]
+                result = await self.flow_client.generate_video_start_image(
+                    **kwargs, model_key=task_model_key, start_media_id=media_ids[0], use_v2_model_config=True,
+                )
+        else:
+            await self._update_request_log_progress(
+                active_log_state,
+                token_id=token.id,
+                status_text="获取验证码并提交",
+                progress=18,
+            )
+            result = await self.flow_client.generate_video_text(
+                **kwargs, model_key=task_model_key,
+                use_v2_model_config=bool(model_config.get("use_v2_model_config", False)),
+            )
+        operations = result.get("operations") or []
+        if not operations:
+            raise RuntimeError("Video submission returned no operation")
+        operation = operations[0]
+        operation_id = (operation.get("operation") or {}).get("name")
+        if not operation_id:
+            raise RuntimeError("Video submission returned no operation ID")
+        return operation_id, task_model_key, project_id, operation
+
     async def submit_gemini_video(
         self,
         model: str,
@@ -1339,6 +1333,15 @@ class GenerationHandler:
             "image_count": len(ref_imgs) if ref_imgs else len(frame_imgs),
             "protocol": "gemini_predictLongRunning",
         }
+        video_fallback_attempts = 1
+        try:
+            generation_config = await self.db.get_generation_config()
+            if generation_config is not None:
+                video_fallback_attempts = max(0, int(getattr(generation_config, "video_fallback_attempts", 1)))
+        except Exception as exc:
+            debug_logger.log_warning(f"[GEMINI VIDEO] 读取视频兜底配置失败，使用默认值 1: {exc}")
+        request_payload["video_fallback_attempts"] = video_fallback_attempts
+
         request_log_state: Dict[str, Any] = {
             "id": None,
             "operation": "generate_video",
@@ -1358,188 +1361,245 @@ class GenerationHandler:
             progress=0,
         )
 
-        token_id: Optional[int] = None
-        try:
-            await self._update_request_log_progress(
-                request_log_state,
-                status_text="正在选择账号",
-                progress=3,
-            )
-            token = await self.load_balancer.select_token(
-                for_video_generation=True, model=model, reserve=False,
-                enforce_concurrency_filter=False, track_pending=True,
-            )
-            if not token:
-                raise ValueError("No available video token")
-            token_id = token.id
-            await self._update_request_log_progress(
-                request_log_state,
-                token_id=token_id,
-                status_text="校验账号与项目",
-                progress=8,
-                response_extra={"token_email": token.email},
-            )
-            token = await self.token_manager.ensure_valid_token(token)
-            if not token:
-                raise ValueError("Video access token is invalid")
-            if not supports_model_for_tier(model, token.user_paygate_tier):
-                raise ValueError("Account tier does not support this video model")
-            project_id = await self.token_manager.ensure_project_exists(token.id)
-            await self.flow_client.prefill_remote_browser_pool(
-                project_id=project_id, action="VIDEO_GENERATION", token_id=token.id,
-            )
-            model_key, _ = self._resolve_video_model_key_for_tier(
-                model_config, normalize_user_paygate_tier(token.user_paygate_tier),
-            )
-            task_model_key = model_key
-            kwargs = dict(
-                at=token.at, project_id=project_id, prompt=prompt,
-                aspect_ratio=model_config["aspect_ratio"],
-                user_paygate_tier=normalize_user_paygate_tier(token.user_paygate_tier),
-                token_id=token.id, token_video_concurrency=token.video_concurrency,
-            )
-            if ref_imgs:
-                ref_count = len(ref_imgs)
-                if model_config.get("video_type") not in {"r2v", "omni"} or not 1 <= ref_count <= model_config.get("max_images", 0):
-                    raise ValueError("Model does not support this number of reference images")
-                await self._update_request_log_progress(
-                    request_log_state,
-                    token_id=token.id,
-                    status_text=f"正在上传参考素材({ref_count}张)",
-                    progress=12,
-                )
-                media_ids = [
-                    await self.flow_client.upload_image(
-                        token.at, image, model_config["aspect_ratio"], project_id=project_id,
-                        token_id=token.id, google_cookies=token.google_cookies,
-                    )
-                    for image in ref_imgs
-                ]
-                uploaded_refs = [
-                    {"imageUsageType": "IMAGE_USAGE_TYPE_ASSET", "mediaId": media_id}
-                    for media_id in media_ids
-                ]
-                await self._update_request_log_progress(
-                    request_log_state,
-                    token_id=token.id,
-                    status_text="获取验证码并提交",
-                    progress=18,
-                )
-                if model_config["video_type"] == "omni":
-                    task_model_key = model_config.get("reference_model_key", "macaron_cookie_r2v_8s")
-                result = await self.flow_client.generate_video_reference_images(
-                    **kwargs,
-                    model_key=task_model_key,
-                    reference_images=uploaded_refs,
-                    google_cookies=token.google_cookies,
-                )
-            elif frame_imgs:
-                image_count = len(frame_imgs)
-                if model_config.get("video_type") not in {"i2v", "omni"} or not 1 <= image_count <= min(2, model_config.get("max_images", 0)):
-                    raise ValueError("Model does not support this number of input images")
-                await self._update_request_log_progress(
-                    request_log_state,
-                    token_id=token.id,
-                    status_text=f"正在上传帧图片({image_count}张)",
-                    progress=12,
-                )
-                media_ids = [
-                    await self.flow_client.upload_image(
-                        token.at, image, model_config["aspect_ratio"], project_id=project_id,
-                        token_id=token.id, google_cookies=token.google_cookies,
-                    )
-                    for image in frame_imgs
-                ]
-                await self._update_request_log_progress(
-                    request_log_state,
-                    token_id=token.id,
-                    status_text="获取验证码并提交",
-                    progress=18,
-                )
-                if image_count == 2:
-                    if model_config["video_type"] == "omni":
-                        task_model_key = model_config.get("start_end_model_key", "macaron_cookie_i2v_fl_8s")
-                    result = await self.flow_client.generate_video_start_end(
-                        **kwargs, model_key=task_model_key, start_media_id=media_ids[0], end_media_id=media_ids[1],
-                        use_v2_model_config=bool(model_config.get("use_v2_model_config", False)),
-                    )
-                else:
-                    if model_config["video_type"] == "omni":
-                        task_model_key = model_config.get("first_frame_model_key", "macaron_cookie_i2v_8s")
-                    else:
-                        task_model_key = model_key.replace("_fl_", "_")
-                        if task_model_key.endswith("_fl"):
-                            task_model_key = task_model_key[:-3]
-                    result = await self.flow_client.generate_video_start_image(
-                        **kwargs, model_key=task_model_key, start_media_id=media_ids[0], use_v2_model_config=True,
-                    )
-            else:
-                if model_config.get("video_type") not in {"t2v", "omni"}:
-                    raise ValueError("Model requires an input image")
-                await self._update_request_log_progress(
-                    request_log_state,
-                    token_id=token.id,
-                    status_text="获取验证码并提交",
-                    progress=18,
-                )
-                result = await self.flow_client.generate_video_text(
-                    **kwargs, model_key=task_model_key,
-                    use_v2_model_config=bool(model_config.get("use_v2_model_config", False)),
-                )
-            operations = result.get("operations") or []
-            if not operations:
-                raise RuntimeError("Video submission returned no operation")
-            operation = operations[0]
-            operation_id = (operation.get("operation") or {}).get("name")
-            if not operation_id:
-                raise RuntimeError("Video submission returned no operation ID")
-
-            request_payload["operation_name"] = f"operations/{operation_id}"
-            response_payload = {
-                "status": "processing",
-                "status_text": "video_submitting",
-                "progress": 25,
-                "name": f"operations/{operation_id}",
-            }
-            log_id = await self._log_request(
-                token_id=token.id,
-                operation="generate_video",
-                request_data=request_payload,
-                response_data=response_payload,
-                status_code=102,
-                duration=time.time() - start_time,
-                log_id=request_log_state.get("id"),
-                status_text="video_submitting",
-                progress=25,
-            )
-
-            await self.db.create_task(Task(
-                task_id=operation_id, token_id=token.id, model=task_model_key, prompt=prompt,
-                status="processing", scene_id=operation.get("sceneId"), project_id=project_id,
-                media_name=operation.get("mediaName") or operation_id,
-                request_log_id=log_id,
-            ))
-            return f"operations/{operation_id}"
-        except Exception as exc:
-            try:
-                err_code = 503 if isinstance(exc, ValueError) else 502
+        # 与账号无关的模型入参校验前置，不触发兜底切号
+        if ref_imgs:
+            if model_config.get("video_type") not in {"r2v", "omni"} or not 1 <= len(ref_imgs) <= model_config.get("max_images", 0):
+                exc = ValueError("Model does not support this number of reference images")
                 await self._log_request(
-                    token_id=token_id,
-                    operation="generate_video",
-                    request_data=request_payload,
-                    response_data={"error": str(exc)},
-                    status_code=err_code,
-                    duration=time.time() - start_time,
-                    log_id=request_log_state.get("id"),
-                    status_text="failed",
-                    progress=request_log_state.get("progress", 0),
+                    token_id=None, operation="generate_video", request_data=request_payload,
+                    response_data={"error": str(exc)}, status_code=503, duration=time.time() - start_time,
+                    log_id=request_log_state.get("id"), status_text="failed", progress=0,
                 )
-            except Exception as log_err:
-                debug_logger.log_warning(f"[GEMINI VIDEO] 记录提交失败日志失败: {log_err}")
-            raise
-        finally:
-            if token_id is not None:
-                await self.load_balancer.release_pending(token_id, for_video_generation=True)
+                raise exc
+        elif frame_imgs:
+            if model_config.get("video_type") not in {"i2v", "omni"} or not 1 <= len(frame_imgs) <= min(2, model_config.get("max_images", 0)):
+                exc = ValueError("Model does not support this number of input images")
+                await self._log_request(
+                    token_id=None, operation="generate_video", request_data=request_payload,
+                    response_data={"error": str(exc)}, status_code=503, duration=time.time() - start_time,
+                    log_id=request_log_state.get("id"), status_text="failed", progress=0,
+                )
+                raise exc
+        elif model_config.get("video_type") not in {"t2v", "omni"}:
+            exc = ValueError("Model requires an input image")
+            await self._log_request(
+                token_id=None, operation="generate_video", request_data=request_payload,
+                response_data={"error": str(exc)}, status_code=503, duration=time.time() - start_time,
+                log_id=request_log_state.get("id"), status_text="failed", progress=0,
+            )
+            raise exc
+
+        attempted_token_ids: set[int] = set()
+        fallback_attempt = 0
+        primary_log_id = request_log_state.get("id")
+        primary_token_id: Optional[int] = None
+        primary_token_email: Optional[str] = None
+        last_error: Optional[Exception] = None
+
+        while True:
+            attempt_start_time = time.time() if fallback_attempt > 0 else start_time
+            if fallback_attempt == 0:
+                await self._update_request_log_progress(
+                    request_log_state,
+                    status_text="正在选择账号",
+                    progress=3,
+                )
+
+            select_kwargs: Dict[str, Any] = {
+                "for_video_generation": True,
+                "model": model,
+                "reserve": False,
+                "enforce_concurrency_filter": False,
+                "track_pending": True,
+            }
+            if attempted_token_ids:
+                select_kwargs["exclude_token_ids"] = set(attempted_token_ids)
+            token = await self.load_balancer.select_token(**select_kwargs)
+
+            if not token:
+                if fallback_attempt == 0:
+                    exc = ValueError("No available video token")
+                    try:
+                        await self._log_request(
+                            token_id=None,
+                            operation="generate_video",
+                            request_data=request_payload,
+                            response_data={"error": str(exc)},
+                            status_code=503,
+                            duration=time.time() - start_time,
+                            log_id=primary_log_id,
+                            status_text="failed",
+                            progress=request_log_state.get("progress", 0),
+                        )
+                    except Exception as log_err:
+                        debug_logger.log_warning(f"[GEMINI VIDEO] 记录提交失败日志失败: {log_err}")
+                    raise exc
+
+                debug_logger.log_warning("[GEMINI VIDEO FALLBACK] 无其他可用备用账号")
+                try:
+                    await self._update_request_log_progress(
+                        request_log_state,
+                        token_id=primary_token_id,
+                        status_text="failed",
+                        progress=request_log_state.get("progress", 0),
+                        response_extra={
+                            "fallback_unavailable": True,
+                            "fallback_attempt": fallback_attempt,
+                        },
+                    )
+                except Exception:
+                    pass
+                assert last_error is not None
+                raise last_error
+
+            current_token_id = token.id
+            attempted_token_ids.add(current_token_id)
+
+            if fallback_attempt == 0:
+                primary_token_id = token.id
+                primary_token_email = token.email
+                active_operation = "generate_video"
+                active_request_data = dict(request_payload)
+                active_log_state = request_log_state
+                await self._update_request_log_progress(
+                    active_log_state,
+                    token_id=current_token_id,
+                    status_text="校验账号与项目",
+                    progress=8,
+                    response_extra={"token_email": token.email},
+                )
+            else:
+                active_operation = "视频兜底"
+                active_request_data = {
+                    **request_payload,
+                    "fallback_attempt": fallback_attempt,
+                    "primary_token_id": primary_token_id,
+                    "primary_token_email": primary_token_email,
+                }
+                fallback_log_id = await self._log_request(
+                    token_id=current_token_id,
+                    operation="视频兜底",
+                    request_data=active_request_data,
+                    response_data={
+                        "status": "processing",
+                        "status_text": "fallback_started",
+                        "progress": 8,
+                        "fallback_of": primary_log_id,
+                        "fallback_attempt": fallback_attempt,
+                        "primary_token_id": primary_token_id,
+                        "primary_token_email": primary_token_email,
+                        "token_email": token.email,
+                    },
+                    status_code=102,
+                    duration=0.0,
+                    status_text="fallback_started",
+                    progress=8,
+                )
+                active_log_state = {
+                    "id": fallback_log_id,
+                    "operation": "视频兜底",
+                    "request_data": active_request_data,
+                    "start_time": attempt_start_time,
+                    "token_id": current_token_id,
+                    "progress": 8,
+                }
+
+            try:
+                operation_id, task_model_key, project_id, operation = await self._submit_gemini_video_attempt(
+                    token=token,
+                    model=model,
+                    model_config=model_config,
+                    prompt=prompt,
+                    ref_imgs=ref_imgs,
+                    frame_imgs=frame_imgs,
+                    active_log_state=active_log_state,
+                )
+                active_request_data["operation_name"] = f"operations/{operation_id}"
+                response_payload = {
+                    "status": "processing",
+                    "status_text": "video_submitting",
+                    "progress": 25,
+                    "name": f"operations/{operation_id}",
+                }
+                if fallback_attempt > 0:
+                    response_payload.update({
+                        "fallback_of": primary_log_id,
+                        "fallback_attempt": fallback_attempt,
+                        "primary_token_id": primary_token_id,
+                        "primary_token_email": primary_token_email,
+                    })
+                active_log_id = await self._log_request(
+                    token_id=current_token_id,
+                    operation=active_operation,
+                    request_data=active_request_data,
+                    response_data=response_payload,
+                    status_code=102,
+                    duration=time.time() - attempt_start_time,
+                    log_id=active_log_state.get("id"),
+                    status_text="video_submitting",
+                    progress=25,
+                )
+                await self.db.create_task(Task(
+                    task_id=operation_id, token_id=current_token_id, model=task_model_key, prompt=prompt,
+                    status="processing", scene_id=operation.get("sceneId"), project_id=project_id,
+                    media_name=operation.get("mediaName") or operation_id,
+                    request_log_id=active_log_id,
+                ))
+                return f"operations/{operation_id}"
+            except Exception as exc:
+                submission_uncertain = any(
+                    getattr(exc, flag, False) for flag in (
+                        "submission_uncertain", "submission_unknown", "outcome_unknown",
+                    )
+                )
+                can_fallback = (
+                    not submission_uncertain
+                    and not isinstance(exc, ValueError)
+                    and fallback_attempt < video_fallback_attempts
+                )
+                err_response: Dict[str, Any] = {"error": str(exc)}
+                if fallback_attempt > 0:
+                    err_response.update({
+                        "fallback_of": primary_log_id,
+                        "fallback_attempt": fallback_attempt,
+                        "primary_token_id": primary_token_id,
+                        "primary_token_email": primary_token_email,
+                    })
+                if can_fallback:
+                    err_response["fallback_triggered"] = True
+                try:
+                    err_code = 503 if isinstance(exc, ValueError) else 502
+                    await self._log_request(
+                        token_id=current_token_id,
+                        operation=active_operation,
+                        request_data=active_request_data,
+                        response_data=err_response,
+                        status_code=err_code,
+                        duration=time.time() - attempt_start_time,
+                        log_id=active_log_state.get("id"),
+                        status_text="failed",
+                        progress=active_log_state.get("progress", 0),
+                    )
+                except Exception as log_err:
+                    debug_logger.log_warning(f"[GEMINI VIDEO] 记录提交失败日志失败: {log_err}")
+
+                await self._mark_failed_account_cooldown(token, "video", exc)
+                if self._should_count_token_error(exc):
+                    await self.token_manager.record_error(current_token_id)
+
+                last_error = exc
+                if not can_fallback:
+                    raise
+
+                fallback_attempt += 1
+                if hasattr(self.flow_client, "clear_request_fingerprint"):
+                    self.flow_client.clear_request_fingerprint()
+                debug_logger.log_warning(
+                    f"[GEMINI VIDEO FALLBACK] Token {current_token_id} 提交失败，切换备用账号重试 "
+                    f"({fallback_attempt}/{video_fallback_attempts}): {exc}"
+                )
+            finally:
+                await self.load_balancer.release_pending(current_token_id, for_video_generation=True)
 
     async def get_gemini_video_operation(self, name: str) -> Optional[Dict[str, Any]]:
         operation_id = name.removeprefix("operations/")
@@ -1624,20 +1684,16 @@ class GenerationHandler:
                         except Exception as exc:
                             debug_logger.log_warning(f"[GEMINI VIDEO] Fallback get_media failed: {exc}")
                     if video_url:
+                        completed_at = time.time()
                         await self.db.update_task(
                             operation_id, status="completed", progress=100,
-                            media_name=media_name, result_urls=[video_url], completed_at=time.time(),
+                            media_name=media_name, result_urls=[video_url], completed_at=completed_at,
                         )
                         await self.token_manager.record_usage(token.id, is_video=True)
                         await self.token_manager.record_success(token.id)
 
                         if request_log_id:
-                            duration = 0.0
-                            if task.created_at:
-                                if isinstance(task.created_at, datetime):
-                                    duration = max(0.0, time.time() - task.created_at.timestamp())
-                                elif isinstance(task.created_at, (int, float)):
-                                    duration = max(0.0, time.time() - float(task.created_at))
+                            duration = self._compute_task_duration(task, end_ts=completed_at)
                             response_payload = {
                                 "status": "success",
                                 "model": task.model,
@@ -1670,18 +1726,14 @@ class GenerationHandler:
                 elif status == "MEDIA_GENERATION_STATUS_FAILED" or status.startswith("MEDIA_GENERATION_STATUS_ERROR"):
                     error = (checked_operation.get("operation") or {}).get("error") or {}
                     error_msg = error.get("message") or status
+                    completed_at = time.time()
                     await self.db.update_task(
-                        operation_id, status="failed", completed_at=time.time(),
+                        operation_id, status="failed", completed_at=completed_at,
                         error_message=error_msg,
                     )
                     request_log_id = getattr(task, "request_log_id", None)
                     if request_log_id:
-                        duration = 0.0
-                        if task.created_at:
-                            if isinstance(task.created_at, datetime):
-                                duration = max(0.0, time.time() - task.created_at.timestamp())
-                            elif isinstance(task.created_at, (int, float)):
-                                duration = max(0.0, time.time() - float(task.created_at))
+                        duration = self._compute_task_duration(task, end_ts=completed_at)
                         await self._log_request(
                             token_id=task.token_id,
                             operation="generate_video",
@@ -1722,12 +1774,7 @@ class GenerationHandler:
             request_log_id = request_log_id or getattr(task, "request_log_id", None)
             if request_log_id:
                 try:
-                    duration = 0.0
-                    if task.created_at:
-                        if isinstance(task.created_at, datetime):
-                            duration = max(0.0, time.time() - task.created_at.timestamp())
-                        elif isinstance(task.created_at, (int, float)):
-                            duration = max(0.0, time.time() - float(task.created_at))
+                    duration = self._compute_task_duration(task)
                     await self._log_request(
                         token_id=task.token_id,
                         operation="generate_video",
@@ -2877,6 +2924,14 @@ class GenerationHandler:
                     progress=progress,
                 )
 
+            native_res_cfg = model_config.get("native_image_resolution")
+            can_native_2k = (native_res_cfg == "2k") and (
+                normalized_tier in (PAYGATE_TIER_ONE, PAYGATE_TIER_TWO)
+            )
+            effective_image_resolution = (
+                "2k" if can_native_2k else ("1k" if native_res_cfg else None)
+            )
+
             generate_started_at = time.time()
             result, generation_session_id, upstream_trace = await self.flow_client.generate_image(
                 at=token.at,
@@ -2889,6 +2944,7 @@ class GenerationHandler:
                 token_image_concurrency=token.image_concurrency,
                 progress_callback=_image_progress_callback,
                 thinking_level=model_config.get("thinking_level"),
+                image_resolution=effective_image_resolution,
             )
             if image_trace is not None:
                 image_trace["generate_api_ms"] = int((time.time() - generate_started_at) * 1000)
@@ -2924,6 +2980,11 @@ class GenerationHandler:
 
             # 检查是否需要 upsample
             upsample_resolution = model_config.get("upsample")
+            if can_native_2k and upsample_resolution == "UPSAMPLE_IMAGE_RESOLUTION_2K":
+                debug_logger.log_info("[IMAGE] Nano Banana 3 原生 2K 直出完成，跳过二次放大")
+                if stream:
+                    yield self._create_stream_chunk("✅ Nano Banana 3 原生 2K 直出完成\n")
+                upsample_resolution = None
             if upsample_resolution and media_id:
                 upsample_started_at = time.time()
                 resolution_name = "4K" if "4K" in upsample_resolution else "2K"
@@ -2955,6 +3016,10 @@ class GenerationHandler:
                     if is_ultra:
                         upstream_target_resolution = "UPSAMPLE_IMAGE_RESOLUTION_4K"
                         need_local_super_res = False
+                    elif is_pro and can_native_2k:
+                        upstream_target_resolution = None
+                        need_local_super_res = True
+                        super_res_scale = 2.0
                     elif is_pro:
                         upstream_target_resolution = "UPSAMPLE_IMAGE_RESOLUTION_2K"
                         need_local_super_res = True

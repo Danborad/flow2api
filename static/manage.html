@@ -455,19 +455,24 @@
                                         </select>
 
                                         <select id="chatSelectModel" onchange="onChatModelChange()" class="bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded px-2.5 py-1 text-xs font-semibold text-slate-900 dark:text-slate-100 focus:outline-none cursor-pointer">
+                                            <option value="Nano Banana 3">🍌 Nano Banana 3 (原生 2K)</option>
                                             <option value="Nano Banana 2.1">🍌 Nano Banana 2.1 (BELUGA)</option>
                                             <option value="Nano Banana 2 Lite">🍌 Nano Banana 2 Lite</option>
                                             <option value="Nano Banana Pro">🍌 Nano Banana Pro</option>
                                             <option value="Omni 1.1 Flash">🎬 Omni 1.1 Flash (视频)</option>
                                         </select>
 
-                                        <select id="chatSelectAspect" class="bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded px-2.5 py-1 text-xs text-slate-700 dark:text-slate-300 focus:outline-none cursor-pointer">
-                                            <option value="9:16">9:16 竖屏</option>
-                                            <option value="16:9">16:9 横屏</option>
-                                            <option value="1:1">1:1 正方</option>
-                                            <option value="4:3">4:3</option>
-                                            <option value="3:4">3:4</option>
-                                        </select>
+                                        <div id="chatAspectWrapper" class="relative inline-block">
+                                            <input type="hidden" id="chatSelectAspect" value="16:9">
+                                            <button type="button" id="chatAspectBtn" onclick="toggleChatAspectMenu(event)" class="bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-700/80 rounded px-2.5 py-1 text-xs text-slate-700 dark:text-slate-300 focus:outline-none cursor-pointer inline-flex items-center gap-1.5 transition-colors">
+                                                <span id="chatAspectBtnIcon" class="inline-flex items-center justify-center text-slate-500 dark:text-slate-300"></span>
+                                                <span id="chatAspectBtnLabel" class="font-medium">16:9 宽屏</span>
+                                                <svg class="w-3 h-3 text-slate-400 shrink-0 ml-0.5" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2"><path stroke-linecap="round" stroke-linejoin="round" d="M19 9l-7 7-7-7"/></svg>
+                                            </button>
+                                            <div id="chatAspectPopover" class="hidden fixed z-[60] w-[268px] p-2 rounded-xl bg-white dark:bg-[#18181b] border border-slate-200 dark:border-zinc-700 shadow-2xl">
+                                                <div id="chatAspectGrid" class="grid grid-cols-2 gap-1"></div>
+                                            </div>
+                                        </div>
 
                                         <div id="chatBoxResolution">
                                             <select id="chatSelectSize" class="bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded px-2.5 py-1 text-xs text-slate-700 dark:text-slate-300 focus:outline-none cursor-pointer">
@@ -607,7 +612,7 @@
                                 </div>
                                 <div class="space-y-2 sm:w-96 shrink-0">
                                     <div class="flex items-center gap-2">
-                                        <input id="cfgCurrentAPIKey" type="text" disabled readonly class="flex-1 h-9 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/60 px-3 text-xs font-mono text-slate-600 dark:text-slate-400 truncate">
+                                        <input id="cfgCurrentAPIKey" type="text" readonly onclick="this.select()" class="flex-1 h-9 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/60 px-3 text-xs font-mono text-slate-600 dark:text-slate-400 cursor-text select-all focus:outline-none">
                                         <button type="button" onclick="copyToClipboardRobust($('cfgCurrentAPIKey').value, 'API Key 已复制')" class="h-9 px-3 text-xs border border-slate-200 dark:border-slate-700 rounded-lg hover:bg-slate-50 dark:hover:bg-slate-800 shrink-0 text-slate-700 dark:text-slate-300 font-medium">复制</button>
                                     </div>
                                     <div class="flex items-center gap-2">
@@ -866,7 +871,7 @@
                                     <span class="text-[11px] text-slate-500 dark:text-slate-400">扩展推送 Cookie 的服务端专属路由入口</span>
                                 </div>
                                 <div class="flex items-center gap-2 sm:w-96 shrink-0">
-                                    <input id="cfgPluginConnectionUrl" type="text" readonly class="flex-1 h-9 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/80 px-3 text-xs font-mono text-slate-700 dark:text-slate-300 focus:outline-none">
+                                    <input id="cfgPluginConnectionUrl" type="text" readonly onclick="this.select()" class="flex-1 h-9 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/80 px-3 text-xs font-mono text-slate-700 dark:text-slate-300 cursor-text focus:outline-none">
                                     <button type="button" onclick="copyPluginUrl()" class="h-9 px-3 text-xs border border-slate-200 dark:border-slate-700 rounded-lg hover:bg-slate-50 dark:hover:bg-slate-800 shrink-0 font-medium">复制</button>
                                 </div>
                             </div>
@@ -2713,40 +2718,39 @@
         }
 
         function fallbackExecCopy(text, successMsg) {
+            const prevActive = document.activeElement;
             const textarea = document.createElement('textarea');
             textarea.value = text;
-            textarea.setAttribute('readonly', '');
             textarea.style.position = 'fixed';
+            textarea.style.left = '-9999px';
             textarea.style.top = '0';
-            textarea.style.left = '0';
-            textarea.style.width = '2em';
-            textarea.style.height = '2em';
+            textarea.style.fontSize = '12pt';
+            textarea.style.border = '0';
             textarea.style.padding = '0';
-            textarea.style.border = 'none';
-            textarea.style.outline = 'none';
-            textarea.style.boxShadow = 'none';
-            textarea.style.background = 'transparent';
-            textarea.style.opacity = '0';
-            textarea.style.zIndex = '-9999';
+            textarea.style.margin = '0';
             document.body.appendChild(textarea);
-            
-            textarea.focus();
-            textarea.select();
-            textarea.setSelectionRange(0, textarea.value.length);
-            
+
+            let successful = false;
             try {
-                const successful = document.execCommand('copy');
-                if (successful) {
-                    showToast(successMsg, 'success', 2000);
-                } else {
-                    prompt('请按 Ctrl+C 复制插件商店链接：', text);
-                }
+                textarea.focus();
+                textarea.select();
+                textarea.setSelectionRange(0, textarea.value.length);
+                successful = document.execCommand('copy');
             } catch (err) {
-                prompt('请按 Ctrl+C 复制插件商店链接：', text);
+                successful = false;
             } finally {
                 if (document.body.contains(textarea)) {
                     document.body.removeChild(textarea);
                 }
+                if (prevActive && typeof prevActive.focus === 'function') {
+                    try { prevActive.focus(); } catch (_) {}
+                }
+            }
+
+            if (successful) {
+                showToast(successMsg, 'success', 2000);
+            } else {
+                window.prompt('当前 HTTP 环境限制自动写入剪贴板，请直接按 Ctrl+C 复制完整内容：', text);
             }
         }
 
@@ -3066,6 +3070,8 @@
             renderChatSessionList();
         }
 
+        let chatPendingSyncTimer = null;
+
         function initChatWorkbench() {
             try {
                 chatSessions = JSON.parse(localStorage.getItem('flow2api_chat_sessions') || '[]');
@@ -3076,6 +3082,176 @@
             }
             renderChatSessionList();
             renderCurrentChatMessages();
+            syncPendingChatMessages();
+        }
+
+        function hasPendingChatMessages() {
+            return (chatSessions || []).some(s =>
+                Array.isArray(s.messages) && s.messages.some(m => m.role === 'assistant' && m.status === 'pending')
+            );
+        }
+
+        function ensurePendingChatSyncTimer() {
+            if (!hasPendingChatMessages()) {
+                if (chatPendingSyncTimer) {
+                    clearInterval(chatPendingSyncTimer);
+                    chatPendingSyncTimer = null;
+                }
+                return;
+            }
+            if (!chatPendingSyncTimer) {
+                chatPendingSyncTimer = setInterval(() => {
+                    syncPendingChatMessages();
+                }, 3000);
+            }
+        }
+
+        function parseLogTimestampMs(val) {
+            if (!val) return 0;
+            let s = String(val).trim();
+            if (!s.endsWith('Z') && !/[+-]\d{2}:?\d{2}$/.test(s)) s = s.replace(' ', 'T') + 'Z';
+            const t = Date.parse(s);
+            return Number.isFinite(t) ? t : 0;
+        }
+
+        function extractLogMediaUrl(respObj) {
+            if (!respObj || typeof respObj !== 'object') return '';
+            const direct = respObj.url || respObj.final_video_url || respObj.final_image_url;
+            if (direct) return String(direct);
+            const assets = respObj.generated_assets;
+            if (assets && typeof assets === 'object') {
+                const assetUrl = assets.final_video_url || assets.final_image_url || assets.url;
+                if (assetUrl) return String(assetUrl);
+                if (Array.isArray(assets.urls) && assets.urls.length) return String(assets.urls[0]);
+            }
+            return '';
+        }
+
+        async function syncPendingChatMessages() {
+            if (!hasPendingChatMessages()) {
+                ensurePendingChatSyncTimer();
+                return;
+            }
+            ensurePendingChatSyncTimer();
+            let logs = [];
+            try {
+                const res = await apiRequest('/api/logs?limit=30');
+                if (!res || !res.ok) return;
+                const d = await res.json();
+                logs = Array.isArray(d.logs) ? d.logs : (Array.isArray(d) ? d : []);
+            } catch (_) {
+                return;
+            }
+
+            let changed = false;
+            const now = Date.now();
+            const genOps = new Set(['generate_image', 'generate_video', '图片兜底', '视频兜底']);
+
+            for (const s of chatSessions || []) {
+                if (!Array.isArray(s.messages)) continue;
+                for (let idx = 0; idx < s.messages.length; idx++) {
+                    const m = s.messages[idx];
+                    if (m.role !== 'assistant' || m.status !== 'pending') continue;
+
+                    const startedAt = Number(m.startedAt || m.timestamp || 0);
+                    const matched = logs.filter(l => {
+                        if (!l || !genOps.has(l.operation)) return false;
+                        const ts = parseLogTimestampMs(l.created_at);
+                        if (startedAt > 0 && ts > 0 && ts < startedAt - 15000) return false;
+                        try {
+                            const reqObj = typeof l.request_body === 'string' ? JSON.parse(l.request_body || '{}') : (l.request_body || {});
+                            return String(reqObj.prompt || '').trim() === String(m.prompt || '').trim();
+                        } catch (_) {
+                            return false;
+                        }
+                    });
+
+                    if (matched.length > 0) {
+                        const urls = [];
+                        const errors = [];
+                        let processingCount = 0;
+                        let maxProgress = Number(m.progress || 5);
+                        let latestText = '';
+                        let maxDuration = 0;
+
+                        for (const l of matched) {
+                            let respObj = {};
+                            try {
+                                respObj = typeof l.response_body === 'string' ? JSON.parse(l.response_body || '{}') : (l.response_body || {});
+                            } catch (_) {}
+                            const dur = Number(l.duration || 0);
+                            if (dur > maxDuration) maxDuration = dur;
+
+                            if (l.status_code === 200) {
+                                const u = extractLogMediaUrl(respObj);
+                                if (u && !urls.includes(u)) urls.push(u);
+                            } else if (l.status_code === 102) {
+                                processingCount += 1;
+                                const p = Number(l.progress || respObj.progress || 0);
+                                if (p > maxProgress) maxProgress = p;
+                                const st = l.status_text || respObj.status_text || '';
+                                if (st) latestText = st;
+                            } else if (l.status_code >= 400) {
+                                const err = respObj.error || respObj.detail || l.status_text || `HTTP ${l.status_code}`;
+                                errors.push(String(err));
+                            }
+                        }
+
+                        if (urls.length > 0 && processingCount === 0) {
+                            s.messages[idx] = {
+                                role: 'assistant',
+                                status: 'success',
+                                mediaType: m.mediaType || 'image',
+                                url: urls[0],
+                                urls: urls,
+                                prompt: m.prompt,
+                                duration: maxDuration > 0 ? maxDuration.toFixed(1) : ((now - startedAt) / 1000).toFixed(1),
+                                timestamp: now
+                            };
+                            s.updated_at = now;
+                            changed = true;
+                        } else if (processingCount > 0) {
+                            const nextText = `后台生成中 · ${maxProgress}%${latestText ? ' · ' + latestText : ''}`;
+                            if (m.progress !== maxProgress || m.statusText !== nextText) {
+                                m.progress = maxProgress;
+                                m.statusText = nextText;
+                                changed = true;
+                            }
+                        } else if (errors.length > 0) {
+                            s.messages[idx] = {
+                                role: 'assistant',
+                                status: 'error',
+                                mediaType: m.mediaType || 'image',
+                                prompt: m.prompt,
+                                error: errors[0],
+                                duration: maxDuration > 0 ? maxDuration.toFixed(1) : ((now - startedAt) / 1000).toFixed(1),
+                                timestamp: now
+                            };
+                            s.updated_at = now;
+                            changed = true;
+                        }
+                    } else if (startedAt > 0 && (now - startedAt > 360000)) {
+                        s.messages[idx] = {
+                            role: 'assistant',
+                            status: 'error',
+                            mediaType: m.mediaType || 'image',
+                            prompt: m.prompt,
+                            error: '后台任务已超时或未返回结果，请查看审计日志',
+                            duration: ((now - startedAt) / 1000).toFixed(1),
+                            timestamp: now
+                        };
+                        s.updated_at = now;
+                        changed = true;
+                    }
+                }
+            }
+
+            if (changed) {
+                saveChatSessions();
+                renderCurrentChatMessages();
+                renderChatSessionList();
+            }
+            ensurePendingChatSyncTimer();
         }
 
         function renderChatSessionList() {
@@ -3154,6 +3330,36 @@
                             <div class="max-w-[85%] sm:max-w-xl bg-slate-900 text-white rounded-xl px-4 py-2.5 shadow-sm text-xs leading-relaxed">
                                 <p>${escapeHtml(m.content)}</p>
                                 <div class="mt-1 text-[10px] text-slate-400 text-right">${escapeHtml(m.meta || '')}</div>
+                            </div>
+                        </div>
+                    `;
+                } else if (m.status === 'pending') {
+                    return `
+                        <div class="flex items-start gap-2.5 chat-bubble-enter">
+                            <div class="max-w-md bg-white dark:bg-[#121214] border border-slate-200 dark:border-[#27272a] rounded-xl p-3 shadow-sm space-y-2 text-xs text-slate-600 dark:text-zinc-300">
+                                <div class="flex items-center gap-2.5">
+                                    <div class="w-4 h-4 border-2 border-slate-900 dark:border-zinc-100 border-t-transparent rounded-full animate-spin shrink-0"></div>
+                                    <span>${escapeHtml(m.statusText || '正在后台生成中...')}</span>
+                                </div>
+                                ${m.prompt ? `
+                                    <div class="flex items-center justify-end">
+                                        <button onclick="quotePrompt('${escapeHtml(m.prompt)}')" class="px-2 py-0.5 rounded border border-slate-200 dark:border-zinc-700 hover:bg-slate-50 dark:hover:bg-zinc-800 text-slate-500 dark:text-zinc-400 text-[11px]">引用</button>
+                                    </div>
+                                ` : ''}
+                            </div>
+                        </div>
+                    `;
+                } else if (m.status === 'error') {
+                    return `
+                        <div class="flex items-start gap-2.5 chat-bubble-enter">
+                            <div class="max-w-xl bg-rose-50/70 dark:bg-rose-950/30 border border-rose-200 dark:border-rose-900/60 rounded-xl p-3 shadow-sm space-y-2 text-xs">
+                                <div class="text-rose-700 dark:text-rose-300 font-medium">❌ 生成失败${m.duration ? ` · 耗时 ${escapeHtml(String(m.duration))}s` : ''}</div>
+                                <div class="text-rose-600/90 dark:text-rose-200/90 break-words leading-relaxed">${escapeHtml(m.error || '未知错误')}</div>
+                                ${m.prompt ? `
+                                    <div class="flex items-center justify-end pt-0.5">
+                                        <button onclick="quotePrompt('${escapeHtml(m.prompt)}')" class="px-2.5 py-1 rounded border border-rose-200 dark:border-rose-800 bg-white/80 dark:bg-zinc-900/60 hover:bg-white text-rose-700 dark:text-rose-300 text-xs">引用重试</button>
+                                    </div>
+                                ` : ''}
                             </div>
                         </div>
                     `;
@@ -3240,27 +3446,48 @@
             s.messages = s.messages || [];
             s.messages.push({ role: 'user', content: prompt, meta: metaStr, timestamp: nowTs });
             input.value = '';
+
+            const pendingId = 'p_' + nowTs + '_' + Math.random().toString(36).slice(2, 7);
+            const pendingMsg = {
+                role: 'assistant',
+                status: 'pending',
+                pendingId,
+                mediaType: isVideo ? 'video' : 'image',
+                prompt: prompt,
+                model: model,
+                expectedCount: count,
+                statusText: `正在后台并发提交 ${count} 个生成任务...`,
+                progress: 5,
+                startedAt: nowTs,
+                timestamp: nowTs
+            };
+            s.messages.push(pendingMsg);
+            saveChatSessions();
             renderCurrentChatMessages();
             renderChatSessionList();
-
-            const container = $('chatMessagesContainer');
-            const loadingBubble = document.createElement('div');
-            loadingBubble.className = "flex items-start gap-2.5 chat-bubble-enter";
-            loadingBubble.id = "chatLoadingBubble";
-            loadingBubble.innerHTML = `
-                <div class="max-w-md bg-white dark:bg-[#121214] border border-slate-200 dark:border-[#27272a] rounded-xl p-3 shadow-sm flex items-center gap-2.5 text-xs text-slate-600 dark:text-zinc-300">
-                    <div class="w-4 h-4 border-2 border-slate-900 dark:border-zinc-100 border-t-transparent rounded-full animate-spin"></div>
-                    <span>正在并发提交 ${count} 个生成任务...</span>
-                </div>
-            `;
-            container.appendChild(loadingBubble);
-            container.scrollTop = container.scrollHeight;
+            ensurePendingChatSyncTimer();
 
             $('btnChatSend').disabled = true;
             $('btnChatSend').textContent = count > 1 ? `并发生成中(${count})...` : '生成中...';
 
             const startTime = Date.now();
             const currentRefImg = attachedImageBase64;
+            const replacePendingMessage = (nextMsg) => {
+                const targetSession = (chatSessions || []).find(x => x.id === s.id) || s;
+                if (!Array.isArray(targetSession.messages)) targetSession.messages = [];
+                const idx = targetSession.messages.findIndex(x => x.pendingId === pendingId);
+                if (idx >= 0) {
+                    targetSession.messages[idx] = nextMsg;
+                } else {
+                    targetSession.messages.push(nextMsg);
+                }
+                targetSession.updated_at = Date.now();
+                saveChatSessions();
+                renderCurrentChatMessages();
+                renderChatSessionList();
+                ensurePendingChatSyncTimer();
+            };
+
             try {
                 let targetModel = model;
                 const buildRequestBody = () => {
@@ -3310,36 +3537,51 @@
 
                 const results = await Promise.allSettled(tasks);
                 const durationSec = ((Date.now() - startTime) / 1000).toFixed(1);
-                loadingBubble.remove();
 
                 const successUrls = results.filter(r => r.status === 'fulfilled').map(r => r.value);
                 const failedErrors = results.filter(r => r.status === 'rejected').map(r => r.reason?.message || '未知错误');
 
                 if (successUrls.length > 0) {
-                    const nowTs = Date.now();
-                    s.updated_at = nowTs;
-                    s.messages.push({
+                    const doneTs = Date.now();
+                    replacePendingMessage({
                         role: 'assistant',
+                        status: 'success',
                         mediaType: isVideo ? 'video' : 'image',
                         url: successUrls[0],
                         urls: successUrls,
                         prompt: prompt,
                         duration: durationSec,
-                        timestamp: nowTs
+                        timestamp: doneTs
                     });
-                    saveChatSessions();
-                    renderCurrentChatMessages();
-                    renderChatSessionList();
                     if (failedErrors.length > 0) {
                         showToast(`成功 ${successUrls.length} 张，失败 ${failedErrors.length} 张: ${failedErrors[0]}`, 'info', 3500);
                     } else {
                         showToast(`成功生成 ${successUrls.length} 张画面！`, 'success');
                     }
                 } else {
-                    showToast('生成失败: ' + (failedErrors[0] || '请求失败'), 'error');
+                    const errMsg = failedErrors[0] || '请求失败';
+                    replacePendingMessage({
+                        role: 'assistant',
+                        status: 'error',
+                        mediaType: isVideo ? 'video' : 'image',
+                        prompt: prompt,
+                        error: errMsg,
+                        duration: durationSec,
+                        timestamp: Date.now()
+                    });
+                    showToast('生成失败: ' + errMsg, 'error');
                 }
             } catch (err) {
-                loadingBubble.remove();
+                const durationSec = ((Date.now() - startTime) / 1000).toFixed(1);
+                replacePendingMessage({
+                    role: 'assistant',
+                    status: 'error',
+                    mediaType: isVideo ? 'video' : 'image',
+                    prompt: prompt,
+                    error: err.message || '请求异常',
+                    duration: durationSec,
+                    timestamp: Date.now()
+                });
                 showToast('请求异常: ' + err.message, 'error');
             } finally {
                 $('btnChatSend').disabled = false;
@@ -3363,6 +3605,109 @@
                 localStorage.setItem('flow2api_chat_sessions', JSON.stringify(chatSessions.slice(0, 20)));
             } catch (e) {}
         }
+
+        const CHAT_ASPECT_OPTIONS = [
+            { value: '8:1', label: '宽横幅', w: 18, h: 3 },
+            { value: '1:8', label: '摩天大楼', w: 3, h: 18 },
+            { value: '4:1', label: '全景', w: 18, h: 5 },
+            { value: '1:4', label: '高横幅', w: 5, h: 18 },
+            { value: '21:9', label: '电影宽屏', w: 18, h: 8 },
+            { value: '9:16', label: '故事', w: 10, h: 18 },
+            { value: '16:9', label: '宽屏', w: 18, h: 10 },
+            { value: '2:3', label: '海报', w: 11, h: 16 },
+            { value: '3:2', label: '照片', w: 16, h: 11 },
+            { value: '3:4', label: '纵向', w: 12, h: 16 },
+            { value: '4:3', label: '电视', w: 16, h: 12 },
+            { value: '4:5', label: '社交', w: 12, h: 15 },
+            { value: '5:4', label: '印刷', w: 15, h: 12 },
+            { value: '1:1', label: '头像', w: 14, h: 14 },
+        ];
+
+        function renderAspectRatioSvg(w, h, sizeClass = 'w-4 h-4') {
+            const x = ((20 - w) / 2).toFixed(1);
+            const y = ((20 - h) / 2).toFixed(1);
+            return `<svg class="${sizeClass} shrink-0" viewBox="0 0 20 20" fill="none"><rect x="${x}" y="${y}" width="${w}" height="${h}" rx="1.5" stroke="currentColor" stroke-width="1.6"/></svg>`;
+        }
+
+        function renderChatAspectOptions() {
+            const grid = $('chatAspectGrid');
+            if (!grid) return;
+            const current = $('chatSelectAspect')?.value || '16:9';
+            grid.innerHTML = CHAT_ASPECT_OPTIONS.map(opt => {
+                const active = opt.value === current;
+                const cls = active
+                    ? 'bg-slate-100 dark:bg-zinc-700/80 text-slate-900 dark:text-white ring-1 ring-slate-300 dark:ring-zinc-500'
+                    : 'hover:bg-slate-50 dark:hover:bg-zinc-800/80 text-slate-700 dark:text-zinc-300';
+                return `
+                    <button type="button" onclick="selectChatAspect('${opt.value}')" class="flex items-center gap-2 px-2 py-1.5 rounded-lg text-left transition-colors ${cls}">
+                        <span class="w-5 h-5 inline-flex items-center justify-center shrink-0 ${active ? 'text-slate-900 dark:text-white' : 'text-slate-500 dark:text-zinc-400'}">
+                            ${renderAspectRatioSvg(opt.w, opt.h, 'w-4 h-4')}
+                        </span>
+                        <span class="min-w-0 leading-tight">
+                            <span class="block text-[11px] font-semibold">${opt.value}</span>
+                            <span class="block text-[10px] ${active ? 'text-slate-600 dark:text-zinc-200' : 'text-slate-400 dark:text-zinc-500'} truncate">${opt.label}</span>
+                        </span>
+                    </button>
+                `;
+            }).join('');
+        }
+
+        function selectChatAspect(value) {
+            const opt = CHAT_ASPECT_OPTIONS.find(o => o.value === value) || CHAT_ASPECT_OPTIONS.find(o => o.value === '16:9');
+            if ($('chatSelectAspect')) $('chatSelectAspect').value = opt.value;
+            if ($('chatAspectBtnIcon')) $('chatAspectBtnIcon').innerHTML = renderAspectRatioSvg(opt.w, opt.h, 'w-3.5 h-3.5');
+            if ($('chatAspectBtnLabel')) $('chatAspectBtnLabel').textContent = `${opt.value} ${opt.label}`;
+            renderChatAspectOptions();
+            closeChatAspectMenu();
+        }
+
+        function positionChatAspectPopover() {
+            const btn = $('chatAspectBtn');
+            const pop = $('chatAspectPopover');
+            if (!btn || !pop) return;
+            const rect = btn.getBoundingClientRect();
+            const popW = pop.offsetWidth || 268;
+            const popH = pop.offsetHeight || 340;
+            let left = rect.left;
+            if (left + popW > window.innerWidth - 8) left = window.innerWidth - popW - 8;
+            if (left < 8) left = 8;
+            const spaceAbove = rect.top - 8;
+            const top = spaceAbove >= popH
+                ? rect.top - popH - 6
+                : Math.min(rect.bottom + 6, window.innerHeight - popH - 8);
+            pop.style.left = `${left}px`;
+            pop.style.top = `${Math.max(8, top)}px`;
+        }
+
+        function closeChatAspectMenu() {
+            $('chatAspectPopover')?.classList.add('hidden');
+        }
+
+        function toggleChatAspectMenu(e) {
+            if (e) e.stopPropagation();
+            const pop = $('chatAspectPopover');
+            if (!pop) return;
+            const opening = pop.classList.contains('hidden');
+            if (!opening) {
+                closeChatAspectMenu();
+                return;
+            }
+            renderChatAspectOptions();
+            pop.classList.remove('hidden');
+            positionChatAspectPopover();
+        }
+
+        document.addEventListener('click', (e) => {
+            const wrapper = $('chatAspectWrapper');
+            if (wrapper && !wrapper.contains(e.target)) closeChatAspectMenu();
+        });
+        document.addEventListener('keydown', (e) => {
+            if (e.key === 'Escape') closeChatAspectMenu();
+        });
+        window.addEventListener('resize', () => {
+            if (!$('chatAspectPopover')?.classList.contains('hidden')) positionChatAspectPopover();
+        });
+        selectChatAspect($('chatSelectAspect')?.value || '16:9');
 
         function onChatModelChange() {
             const model = $('chatSelectModel').value;
@@ -3500,7 +3845,7 @@
             return d.toLocaleString('zh-CN', { timeZone: 'Asia/Shanghai', hour12: false });
         }
         function quotePrompt(t) { $('chatPromptInput').value = t; $('chatPromptInput').focus(); }
-        function copyToClipboard(t) { navigator.clipboard.writeText(t).then(() => showToast('链接已复制到剪贴板', 'success')); }
+        function copyToClipboard(t) { copyToClipboardRobust(t, '链接已复制到剪贴板'); }
         function escapeHtml(s) { return String(s || '').replace(/[&<>"']/g, m => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[m]); }
 
         async function logout() {

@@ -57,6 +57,9 @@ function getFormConfig() {
     if (!connectionToken) {
         throw new Error('请输入连接Token');
     }
+    if (!/^[\x21-\x7E]+$/.test(connectionToken)) {
+        throw new Error('连接Token 只能包含英文、数字和常见符号，请勿包含中文、空格或省略号 (…)');
+    }
     if (loginAccount && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(loginAccount)) {
         throw new Error('请输入有效的Google账号邮箱');
     }
@@ -158,6 +161,22 @@ async function loadConfig() {
 }
 
 document.addEventListener('DOMContentLoaded', async () => {
+    const tokenInputEl = document.getElementById('connectionToken');
+    const toggleTokenBtn = document.getElementById('toggleTokenVisibilityBtn');
+    const eyeOpenIcon = document.getElementById('eyeOpenIcon');
+    const eyeClosedIcon = document.getElementById('eyeClosedIcon');
+    if (toggleTokenBtn && tokenInputEl) {
+        toggleTokenBtn.addEventListener('click', () => {
+            const isHidden = tokenInputEl.type === 'password';
+            tokenInputEl.type = isHidden ? 'text' : 'password';
+            if (eyeOpenIcon) eyeOpenIcon.style.display = isHidden ? 'none' : 'block';
+            if (eyeClosedIcon) eyeClosedIcon.style.display = isHidden ? 'block' : 'none';
+            const label = isHidden ? '隐藏连接Token' : '显示连接Token';
+            toggleTokenBtn.title = label;
+            toggleTokenBtn.setAttribute('aria-label', label);
+        });
+    }
+
     try {
         await loadConfig();
     } catch (error) {

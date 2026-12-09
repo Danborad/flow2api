@@ -504,6 +504,34 @@ class CurrentFlowClientMixin:
             raise last_error
         raise RuntimeError("Flow frontend image upload failed")
 
+    def _resolve_retry_captcha_method_override(
+        self,
+        *,
+        action: str,
+        retry_attempt: int,
+        max_retries: int,
+        unusual_activity_hits: int,
+    ) -> Optional[str]:
+        """外部/非内置打码在同号最后一次重试（或首次命中 Google 风控后的补试）时，
+        自动切换为本机内置浏览器打码 (`personal`) 做备用兜底。"""
+        if retry_attempt <= 0:
+            return None
+        runtime_cfg = self._get_runtime_config()
+        if action == "VIDEO_GENERATION":
+            configured_method = (
+                getattr(runtime_cfg, "video_captcha_method", None)
+                or getattr(runtime_cfg, "captcha_method", None)
+                or ""
+            )
+        else:
+            configured_method = getattr(runtime_cfg, "captcha_method", None) or ""
+        configured_method = str(configured_method).strip().lower()
+        if not configured_method or configured_method in {"personal", "browser"}:
+            return None
+        if retry_attempt >= max_retries - 1 or unusual_activity_hits >= 1:
+            return "personal"
+        return None
+
     async def generate_image(
         self,
         at: str,
@@ -517,20 +545,12 @@ class CurrentFlowClientMixin:
         progress_callback: Optional[Callable[[str, int], Awaitable[None]]] = None,
         google_cookies: Optional[str] = None,
         thinking_level: Optional[Union[str, int]] = None,
+        image_resolution: Optional[Union[str, int]] = None,
     ) -> tuple[dict, str, Dict[str, Any]]:
         # Older internal callers may still use the retired Nano Banana 2 key.
         # Update it before submission; never retry an unavailable current model
         # with a retired upstream field.
         if model_name == "NARWHAL":
-            model_name = "BELUGA"
-        if "THINKING_LOW" in model_name:
-            thinking_level = thinking_level or 2
-            model_name = "BELUGA"
-        elif "THINKING_MED" in model_name:
-            thinking_level = thinking_level or 3
-            model_name = "BELUGA"
-        elif "THINKING_HIGH" in model_name:
-            thinking_level = thinking_level or 4
             model_name = "BELUGA"
 
         if model_name not in self.CURRENT_IMAGE_MODELS:
@@ -559,11 +579,29 @@ class CurrentFlowClientMixin:
                     await progress_callback("solving_image_captcha", 38)
                 # The selected captcha provider supplies a token; the main
                 # client always submits explicit model and generation parameters.
+                captcha_method_override = self._resolve_retry_captcha_method_override(
+                    action="IMAGE_GENERATION",
+                    retry_attempt=retry_attempt,
+                    max_retries=max_retries,
+                    unusual_activity_hits=unusual_activity_hits,
+                )
+                if captcha_method_override:
+                    attempt["captcha_method_override"] = captcha_method_override
+                    if hasattr(self, "clear_request_fingerprint"):
+                        self.clear_request_fingerprint()
+                    debug_logger.log_warning(
+                        f"[IMAGE] 第 {retry_attempt + 1}/{max_retries} 次尝试切换备用本机内置浏览器打码 ({captcha_method_override})"
+                    )
+                recaptcha_kwargs: Dict[str, Any] = {
+                    "action": "IMAGE_GENERATION",
+                    "token_id": token_id,
+                    "website_url": self._build_flow_frontend_project_page_url(project_id),
+                }
+                if captcha_method_override:
+                    recaptcha_kwargs["method_override"] = captcha_method_override
                 token, browser_id = await self._get_recaptcha_token(
                     project_id,
-                    action="IMAGE_GENERATION",
-                    token_id=token_id,
-                    website_url=self._build_flow_frontend_project_page_url(project_id),
+                    **recaptcha_kwargs,
                 )
                 attempt["recaptcha_ok"] = bool(token)
                 if not token:
@@ -582,6 +620,7 @@ class CurrentFlowClientMixin:
                         session_id=session_id,
                         image_inputs=image_inputs,
                         thinking_level=thinking_level,
+                        image_resolution=image_resolution,
                     ),
                     google_cookies=google_cookies,
                     token_id=token_id,
@@ -720,11 +759,28 @@ class CurrentFlowClientMixin:
             request_model_key = fallback_model_key or model_keys[0]
             submission_accepted = False
             try:
+                captcha_method_override = self._resolve_retry_captcha_method_override(
+                    action="VIDEO_GENERATION",
+                    retry_attempt=retry_attempt,
+                    max_retries=attempt_budget,
+                    unusual_activity_hits=unusual_activity_hits,
+                )
+                if captcha_method_override:
+                    if hasattr(self, "clear_request_fingerprint"):
+                        self.clear_request_fingerprint()
+                    debug_logger.log_warning(
+                        f"[VIDEO] 第 {retry_attempt + 1}/{attempt_budget} 次尝试切换备用本机内置浏览器打码 ({captcha_method_override})"
+                    )
+                recaptcha_kwargs: Dict[str, Any] = {
+                    "action": "VIDEO_GENERATION",
+                    "token_id": token_id,
+                    "website_url": self._build_flow_frontend_project_page_url(project_id),
+                }
+                if captcha_method_override:
+                    recaptcha_kwargs["method_override"] = captcha_method_override
                 token, browser_id = await self._get_recaptcha_token(
                     project_id,
-                    action="VIDEO_GENERATION",
-                    token_id=token_id,
-                    website_url=self._build_flow_frontend_project_page_url(project_id),
+                    **recaptcha_kwargs,
                 )
                 if not token:
                     raise RuntimeError("Failed to obtain reCAPTCHA token")
